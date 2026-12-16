@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Job Queue 三種實作</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: 上方切換實作與情境，下方左邊是同一張拓撲圖、右邊是逐步說明 */
+:root {
+  --bg: #f4f6f9; --surface: #ffffff; --fg: #18202b; --muted: #5b6575; --line: #c6cdd8;
+  --accent: #2952cc; --accent-soft: #e3e9fb; --on-accent: #ffffff;
+  --ok: #1f7a4d; --ok-soft: #e2f3e9; --warn: #9a5806; --warn-soft: #fbefd9; --err: #b42318; --err-soft: #fbe4e2;
+  --code-bg: #eef1f5;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #10141b; --surface: #171d26; --fg: #e5e9f0; --muted: #98a2b3; --line: #344052;
+  --accent: #86a2ff; --accent-soft: #1e2948; --on-accent: #0c1222;
+  --ok: #62c493; --ok-soft: #173326; --warn: #f0b35a; --warn-soft: #382910; --err: #f2867c; --err-soft: #3b1a18;
+  --code-bg: #0c1016; color-scheme: dark;
+} }
+:root[data-theme="dark"] {
+  --bg: #10141b; --surface: #171d26; --fg: #e5e9f0; --muted: #98a2b3; --line: #344052;
+  --accent: #86a2ff; --accent-soft: #1e2948; --on-accent: #0c1222;
+  --ok: #62c493; --ok-soft: #173326; --warn: #f0b35a; --warn-soft: #382910; --err: #f2867c; --err-soft: #3b1a18;
+  --code-bg: #0c1016; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.65; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-block: 28px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 20px; }
+header h1 { font-size: 1.7rem; line-height: 1.3; margin: 0 0 6px; text-wrap: balance; }
+header p { margin: 0; color: var(--muted); max-width: 68ch; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); }
+.tab { font: inherit; font-weight: 500; background: none; border: 0; color: var(--muted); padding: 10px 14px;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+.tab:hover { color: var(--fg); }
+.tab[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+.tab code { font-family: var(--font-mono); font-size: .8em; }
+
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.controls .lbl { color: var(--muted); font-size: .85rem; letter-spacing: .04em; margin-right: 4px; }
+.chip { font: inherit; font-size: .9rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg);
+  padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.chip:hover { border-color: var(--accent); }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+.main { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 900px) { .main { grid-template-columns: minmax(0, 1fr); } }
+
+.diagram { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
+.diagram .scroll { overflow-x: auto; }
+.diagram svg { display: block; width: 100%; min-width: 620px; height: auto; }
+.n rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.3; transition: fill .2s, stroke .2s; }
+.n.r-done rect { stroke: var(--ok); } .n.r-delayed rect { stroke: var(--warn); } .n.r-dlq rect { stroke: var(--err); }
+.n .role { fill: var(--muted); font-size: 11px; letter-spacing: .06em; }
+.n .label { fill: var(--fg); font-family: var(--font-mono); font-size: 12.5px; }
+.n .down { fill: var(--err); font-size: 11px; font-weight: 700; }
+.n { transition: opacity .2s; }
+svg.stepping .n:not(.on) { opacity: .45; }
+.n.on rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2.2; }
+.n.crashed rect { fill: var(--err-soft); stroke: var(--err); stroke-width: 2.2; stroke-dasharray: 5 4; }
+.e path { fill: none; stroke: var(--line); stroke-width: 1.6; }
+.e text { fill: var(--muted); font-size: 11px; }
+.e.dashed path { stroke-dasharray: 4 4; }
+.e.on path { stroke: var(--accent); stroke-width: 2.6; stroke-dasharray: 7 5; animation: flow 0.9s linear infinite; }
+.e.on text { fill: var(--accent); font-weight: 700; }
+.arrow-normal { fill: var(--line); } .arrow-on { fill: var(--accent); }
+@keyframes flow { to { stroke-dashoffset: -24; } }
+.token circle { fill: var(--accent); } .token text { fill: var(--on-accent); font-size: 10px; font-family: var(--font-mono); font-weight: 600; }
+.token { transition: transform .35s ease; }
+@media (prefers-reduced-motion: reduce) { .e.on path { animation: none; } .token, .n, .n rect { transition: none; } }
+
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: .8rem; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 2px solid var(--c); }
+
+.panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; counter-reset: s; }
+.steps button { font: inherit; width: 100%; text-align: left; background: none; border: 0; color: var(--muted);
+  padding: 6px 10px; border-radius: 6px; cursor: pointer; display: flex; gap: 10px; align-items: baseline; }
+.steps button:hover { background: var(--surface); color: var(--fg); }
+.steps button .num { font-family: var(--font-mono); font-size: .8rem; min-width: 1.4em; }
+.steps button[aria-current="step"] { background: var(--surface); color: var(--fg); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+.detail { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.detail h2 { margin: 0; font-size: 1.15rem; }
+.detail p { margin: 0; }
+pre { margin: 0; background: var(--code-bg); border-radius: 8px; padding: 12px 14px; overflow-x: auto;
+  font-family: var(--font-mono); font-size: .82rem; line-height: 1.6; color: var(--fg); }
+pre .c { color: var(--muted); }
+.nav { display: flex; gap: 8px; align-items: center; }
+.btn { font: inherit; font-size: .9rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg); padding: 6px 14px; border-radius: 6px; cursor: pointer; }
+.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn:disabled { opacity: .4; cursor: default; }
+.nav .hint { color: var(--muted); font-size: .8rem; margin-left: auto; }
+
+.notes { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; }
+.notes h3 { margin: 0 0 6px; font-size: .95rem; }
+.notes ul { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+
+.compare { display: flex; flex-direction: column; gap: 16px; }
+.tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+table { border-collapse: collapse; width: 100%; min-width: 720px; font-size: .9rem; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: .82rem; letter-spacing: .04em; }
+tbody tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 700; white-space: nowrap; }
+.pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.pick div { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.pick h3 { margin: 0 0 4px; font-size: 1rem; }
+.pick p { margin: 0; color: var(--muted); font-size: .9rem; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.att { font-family: var(--font-mono); font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.att strong { color: var(--fg); }
+.att .max { color: var(--err); font-weight: 700; }
+.ext { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.ext > div { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ext h3 { margin: 0; font-size: 1rem; }
+.ext p { margin: 0; }
+.ext ul { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 3px; }
+.sec-title { margin: 8px 0 0; font-size: 1.2rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Job Queue 三種實作</h1>
+    <p>Redis、SQS、Postgres 實作的是同一套狀態機：放進去、取出並上鎖、heartbeat、ack、失敗重試、當機回收。下面三張圖的形狀完全一樣，只有每一格的實作不同。選一種實作和一個情境，逐步看 job 怎麼移動。</p>
+  </header>
+
+  <div class="tabs" role="tablist" id="tabs"></div>
+
+  <section id="flow">
+    <div class="controls" id="scenarios"><span class="lbl">情境</span></div>
+    <div class="main" style="margin-top:14px">
+      <div class="diagram">
+        <div class="scroll"><svg id="svg" viewBox="0 0 840 440" role="img" aria-label="Job queue 流程圖"></svg></div>
+        <div class="legend">
+          <span style="--c:var(--accent)">目前這一步</span>
+          <span style="--c:var(--ok)">完成</span>
+          <span style="--c:var(--warn)">等待重試</span>
+          <span style="--c:var(--err)">DLQ／當機</span>
+        </div>
+      </div>
+      <div class="panel">
+        <ol class="steps" id="steps"></ol>
+        <div class="detail">
+          <h2 id="d-title"></h2>
+          <p class="att" id="d-attempts"></p>
+          <p id="d-text"></p>
+          <pre id="d-code"></pre>
+          <div class="nav">
+            <button class="btn" id="prev">上一步</button>
+            <button class="btn" id="next">下一步</button>
+            <span class="hint">鍵盤 ← → 也可以切換</span>
+          </div>
+        </div>
+        <div class="notes"><h3>這種實作要記住的</h3><ul id="notes"></ul></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="compare" class="compare" hidden>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>步驟</th><th>Redis</th><th>SQS</th><th>Postgres</th></tr></thead>
+        <tbody>
+          <tr><td>放進去</td><td><code>LPUSH q:wait</code></td><td><code>SendMessage</code></td><td><code>INSERT</code>，可以跟業務資料同一個 transaction</td></tr>
+          <tr><td>取出並上鎖</td><td><code>BLMOVE</code> + <code>SET lock PX</code></td><td><code>ReceiveMessage</code>，自動變不可見</td><td><code>UPDATE … FOR UPDATE SKIP LOCKED</code></td></tr>
+          <tr><td>Heartbeat</td><td><code>PEXPIRE lock</code></td><td><code>ChangeMessageVisibility</code></td><td><code>UPDATE locked_until</code></td></tr>
+          <tr><td>Ack</td><td><code>LREM</code> + <code>DEL lock</code></td><td><code>DeleteMessage</code></td><td><code>UPDATE status = 'done'</code></td></tr>
+          <tr><td>Backoff</td><td><code>ZADD q:delayed</code></td><td>改 visibility timeout</td><td>改 <code>run_at</code></td></tr>
+          <tr><td>當機回收</td><td>背景程序檢查鎖還在不在</td><td>timeout 到期自動回收</td><td>背景程序檢查 <code>locked_until</code></td></tr>
+          <tr><td>DLQ</td><td>另一個 List</td><td>另一個 queue（redrive policy）</td><td><code>status = 'dead'</code></td></tr>
+          <tr><td>這些邏輯誰寫</td><td>函式庫（BullMQ）</td><td>AWS</td><td>自己寫，或用 pg-boss</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="pick">
+      <div><h3>量不大、已經有 Postgres</h3><p>用 DB。少一個會壞的元件，而且 job 可以跟業務資料在同一個 transaction 裡寫入。</p></div>
+      <div><h3>Node 專案、需要延遲或優先權</h3><p>用 Redis + BullMQ。功能最完整，記得開 AOF persistence，否則重啟會遺失 job。</p></div>
+      <div><h3>在 AWS、量大或不想維運</h3><p>用 SQS。超過 15 分鐘的延遲任務另外交給排程服務。</p></div>
+    </div>
+  </section>
+
+  <h2 class="sec-title">佇列幫不上忙、要自己處理的事</h2>
+  <div class="ext">
+    <div>
+      <h3>冪等：重跑不能出錯</h3>
+      <p>佇列只保證「至少一次」。做完和 ack 之間一定有空隙，worker 在空隙裡當機，job 就會重跑。所以重跑的結果要跟跑一次一樣。</p>
+<pre><span class="c">-- 做法 1：記錄做過的 key，做之前先佔位</span>
+INSERT INTO processed (key) VALUES ('mail:order:42')
+ON CONFLICT DO NOTHING;  <span class="c">-- 影響 0 列 = 做過了，直接結束</span>
+
+<span class="c">-- 做法 2：條件式更新，只有狀態對才改</span>
+UPDATE orders SET status = 'cancelled'
+WHERE id = 42 AND status = 'unpaid';</pre>
+      <p>呼叫第三方 API 時，優先找它有沒有 idempotency key 參數（金流 API 通常有）。</p>
+    </div>
+    <div>
+      <h3>Outbox：讓 job 跟業務資料一起成功</h3>
+      <p>用 Redis 或 SQS 時，寫訂單和放 job 是兩個系統，中間掛掉就停在一半（dual write）。解法是先在同一個 transaction 裡寫一張 outbox 表，再由另一個程序轉送。</p>
+<pre>BEGIN;
+  INSERT INTO orders ...;
+  INSERT INTO outbox (topic, payload) VALUES ('send_mail', ...);
+COMMIT;
+
+<span class="c">-- 轉送程序：送進佇列，成功才標記</span>
+SELECT * FROM outbox WHERE sent_at IS NULL
+ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 100;
+UPDATE outbox SET sent_at = now() WHERE id = ANY(...);</pre>
+      <p>轉送可能送出重複的 job，但不會遺失，重複的部分由冪等處理。轉送程序也可以改讀資料庫的變更紀錄（CDC，例如 Debezium 讀 Postgres WAL）。</p>
+    </div>
+    <div>
+      <h3>Graceful shutdown：部署時不要等鎖過期</h3>
+      <p>k8s 關 pod 前會送 SIGTERM。收到後停止取新 job，手上的做完；來不及就主動放回佇列，讓別人立刻接手。</p>
+      <ul>
+        <li><strong>BullMQ</strong>：<code>await worker.close()</code></li>
+        <li><strong>SQS</strong>：<code>ChangeMessageVisibility</code> 設成 0，訊息立刻重新可見</li>
+        <li><strong>Postgres</strong>：把自己持有的列改回 <code>pending</code></li>
+      </ul>
+      <p>k8s 預設給 30 秒（<code>terminationGracePeriodSeconds</code>），超過就強制砍掉。job 經常跑更久的話，要拉長這個值，或設計成可以中途放回。</p>
+    </div>
+    <div>
+      <h3>要監控的四個數字</h3>
+      <ul>
+        <li><strong>最老的 job 等了多久</strong>：比佇列深度更直接。深度 1000 但每秒消化 500 沒事，深度 10 但卡了一小時就有事。SQS 的指標叫 <code>ApproximateAgeOfOldestMessage</code>。</li>
+        <li><strong>失敗率與 DLQ 數量</strong>：DLQ 只要有東西進來就該有人看。</li>
+        <li><strong>執行時間 p99</strong>：平均值會蓋掉少數很慢的 job，而那些 job 最容易撞到 visibility timeout。</li>
+        <li><strong>worker 數量</strong>：一直重啟（crash loop）通常是毒訊息的徵兆。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+const NODES = {
+  producer: { x: 10,  y: 170, role: "寫入端" },
+  pending:  { x: 220, y: 170, role: "等待中" },
+  running:  { x: 430, y: 170, role: "執行中" },
+  worker:   { x: 660, y: 170, role: "WORKER" },
+  done:     { x: 660, y: 330, role: "完成", cls: "r-done" },
+  delayed:  { x: 220, y: 330, role: "等待重試", cls: "r-delayed" },
+  dlq:      { x: 430, y: 330, role: "DLQ", cls: "r-dlq" },
+  reaper:   { x: 430, y: 20,  role: "逾時回收" }
+};
+const W = 160, H = 64;
+const EDGES = {
+  enqueue: { d: "M170 202 H212", label: "放入", lx: 191, ly: 192 },
+  take:    { d: "M380 202 H422", label: "取出", lx: 401, ly: 192 },
+  deliver: { d: "M590 190 H652", label: "交付", lx: 621, ly: 182 },
+  hb:      { d: "M660 216 H598", label: "heartbeat", lx: 629, ly: 234 },
+  ack:     { d: "M740 234 V322", label: "成功", lx: 750, ly: 284, anchor: "start" },
+  retry:   { d: "M712 234 V414 H300 V402", label: "失敗，還能重試", lx: 506, ly: 430 },
+  dead:    { d: "M672 234 L598 348", label: "次數用完", lx: 652, ly: 300, anchor: "start" },
+  requeue: { d: "M300 330 V242", label: "時間到", lx: 310, ly: 290, anchor: "start" },
+  scan:    { d: "M510 84 V162", label: "檢查鎖", lx: 520, ly: 128, anchor: "start", dashed: true },
+  reclaim: { d: "M430 52 H300 V162", label: "放回", lx: 365, ly: 44 },
+  poison:  { d: "M510 234 V322", label: "回收太多次", lx: 518, ly: 284, anchor: "start" }
+};
+const STEP_SHAPE = {
+  enqueue: { title: "放進佇列", nodes: ["producer", "pending"], edges: ["enqueue"], at: "pending" },
+  take:    { title: "取出並上鎖", nodes: ["pending", "running", "worker"], edges: ["take", "deliver"], at: "running" },
+  heartbeat: { title: "執行中送 heartbeat", nodes: ["running", "worker"], edges: ["hb"], at: "running" },
+  ack:     { title: "成功，回 ack", nodes: ["worker", "done"], edges: ["ack"], at: "done" },
+  retry:   { title: "失敗，排入重試", nodes: ["worker", "delayed"], edges: ["retry"], at: "delayed" },
+  requeue: { title: "等待時間到，回到佇列", nodes: ["delayed", "pending"], edges: ["requeue"], at: "pending" },
+  dead:    { title: "重試用完，進 DLQ", nodes: ["worker", "dlq"], edges: ["dead"], at: "dlq" },
+  crash:   { title: "Worker 當機", nodes: ["running"], edges: [], at: "running", crash: true },
+  expire:  { title: "鎖過期，被發現", nodes: ["reaper", "running"], edges: ["scan"], at: "running", crash: true },
+  reclaim: { title: "放回佇列", nodes: ["reaper", "pending"], edges: ["reclaim"], at: "pending", crash: true },
+  poison:  { title: "回收太多次，進 DLQ", nodes: ["reaper", "running", "dlq"], edges: ["poison"], at: "dlq", crash: true }
+};
+const MAX_ATTEMPTS = 3;
+const SCENARIOS = [
+  { id: "ok", name: "一次成功", steps: ["enqueue", "take", "heartbeat", "ack"] },
+  { id: "retry", name: "失敗後重試成功", steps: ["enqueue", "take", "retry", "requeue", "take", "ack"] },
+  { id: "dead", name: "重試用完", steps: ["enqueue", "take", "retry", "requeue", "take", "retry", "requeue", "take", "dead"] },
+  { id: "crash", name: "Worker 當機", steps: ["enqueue", "take", "crash", "expire", "reclaim", "take", "ack"] },
+  { id: "poison", name: "毒訊息（每次都弄垮 worker）", steps: ["enqueue", "take", "crash", "expire", "reclaim", "take", "crash", "expire", "reclaim", "take", "crash", "expire", "poison"] }
+];
+
+const BACKENDS = {
+  redis: {
+    tab: "Redis <code>BullMQ</code>",
+    labels: { producer: "API server", pending: "q:wait (List)", running: "q:active (List)", worker: "worker-A", done: "job 標成 done", delayed: "q:delayed (ZSET)", dlq: "q:failed (List)", reaper: "stalled 檢查程序" },
+    notes: [
+      "<code>BLMOVE</code> 是原子操作，兩個 worker 不會拿到同一個 job。",
+      "ack 那幾步要一起成功，BullMQ 用 Lua script 讓它們在 Redis 裡一次執行完。",
+      "鎖用 TTL 表示 worker 還活著：worker 死了就停止續期，鎖自然消失。",
+      "資料在記憶體。沒開 AOF persistence 的話，Redis 重啟會遺失 job。"
+    ],
+    steps: {
+      enqueue: ["把 job 內容寫進 hash，id 推進等待中的 List。", "HSET job:42 data '{\"videoId\":7}' attempts 0\nLPUSH q:wait 42"],
+      take: ["BLMOVE 阻塞等待，有 job 就原子地從 wait 搬到 active，接著上鎖並把嘗試次數加 1。", "BLMOVE q:wait q:active RIGHT LEFT 0\nSET lock:42 worker-A PX 30000\nHINCRBY job:42 attempts 1"],
+      heartbeat: ["每 15 秒把鎖的 TTL 延回 30 秒。只要 worker 活著，鎖就不會過期。", "PEXPIRE lock:42 30000"],
+      ack: ["從 active 移除、標成 done、刪鎖。三步要一起成功，所以 BullMQ 包成一支 Lua script。", "LREM q:active 1 42\nHSET job:42 status done\nDEL lock:42"],
+      retry: ["嘗試次數還沒到上限：從 active 移除，放進 delayed。score 是下次可以執行的時間。", "LREM q:active 1 42\nZADD q:delayed <now + backoff> 42\nDEL lock:42"],
+      requeue: ["背景程序定期找出 score 已經到期的 job，搬回 wait。", "ZRANGEBYSCORE q:delayed 0 <now>\nZREM q:delayed 42\nLPUSH q:wait 42"],
+      dead: ["這已經是最後一次嘗試，又失敗了：移進 failed List，記下錯誤原因，等人來查。", "LREM q:active 1 42\nLPUSH q:failed 42\nHSET job:42 status failed last_error '...'\nDEL lock:42"],
+      crash: ["worker 當機，沒有人再呼叫 PEXPIRE。job 還留在 q:active，鎖的 TTL 繼續倒數。", "<span class=\"c\"># 沒有任何指令送出</span>\n<span class=\"c\"># lock:42 剩下的 TTL 繼續倒數</span>"],
+      expire: ["30 秒後 lock:42 自動消失。stalled 檢查程序掃 active，發現這個 id 已經沒有鎖。", "LRANGE q:active 0 -1\nEXISTS lock:42   <span class=\"c\"># → 0，鎖不在了</span>"],
+      reclaim: ["把 job 從 active 搬回 wait，下一個空閒的 worker 會接手。", "LREM q:active 1 42\nLPUSH q:wait 42"],
+      poison: ["同一個 job 已經讓 worker 當機三次。嘗試次數在每次取出時就加 1，現在到了上限，stalled 檢查程序不再放回 wait，改移進 failed。BullMQ 對應的設定是 maxStalledCount。", "HGET job:42 attempts   <span class=\"c\"># → 3，已達上限</span>\nLREM q:active 1 42\nLPUSH q:failed 42\nHSET job:42 status failed last_error 'stalled too many times'"]
+    }
+  },
+  sqs: {
+    tab: "SQS",
+    labels: { producer: "API server", pending: "可見訊息", running: "不可見訊息", worker: "worker-A", done: "訊息已刪除", delayed: "不可見（backoff）", dlq: "jobs-dlq queue", reaper: "SQS 內建計時" },
+    notes: [
+      "沒有「失敗」這個 API。不呼叫 <code>DeleteMessage</code>，訊息就會在 timeout 後重新出現。",
+      "沒有內建 exponential backoff，要自己用 <code>ChangeMessageVisibility</code> 把等待時間拉長。",
+      "延遲任務上限 15 分鐘，visibility timeout 上限 12 小時。",
+      "標準佇列可能重複投遞、不保證順序，worker 一定要冪等。"
+    ],
+    steps: {
+      enqueue: ["送出訊息。DelaySeconds 可以讓它延後 0 到 900 秒才變成可見。", "aws sqs send-message \\\n  --queue-url $Q \\\n  --message-body '{\"videoId\":7}'"],
+      take: ["ReceiveMessage 取回訊息，SQS 同時把它設成不可見，並回傳 ReceiptHandle 給之後的呼叫使用。wait-time-seconds 讓呼叫最多等 20 秒，減少空輪詢。", "aws sqs receive-message \\\n  --queue-url $Q \\\n  --wait-time-seconds 20 \\\n  --visibility-timeout 60"],
+      heartbeat: ["定期把不可見時間延長，避免執行到一半被別的 worker 拿走。", "aws sqs change-message-visibility \\\n  --queue-url $Q \\\n  --receipt-handle $RH \\\n  --visibility-timeout 60"],
+      ack: ["刪除訊息就是 ack。SQS 沒有另外的「完成」API。", "aws sqs delete-message \\\n  --queue-url $Q \\\n  --receipt-handle $RH"],
+      retry: ["不刪除訊息，把不可見時間改成想等的秒數，當作 backoff。", "aws sqs change-message-visibility \\\n  --queue-url $Q \\\n  --receipt-handle $RH \\\n  --visibility-timeout 120"],
+      requeue: ["不可見時間到了，訊息自動變回可見，接收次數加 1。不需要寫任何程式。", "<span class=\"c\"># 不需要任何指令</span>\n<span class=\"c\"># ApproximateReceiveCount: 1 → 2</span>"],
+      dead: ["接收次數超過 redrive policy 設定的 maxReceiveCount，SQS 自動把訊息搬到 DLQ。DLQ 本身就是另一個 SQS queue。", "<span class=\"c\"># 建立 queue 時設定的 RedrivePolicy</span>\n{\n  \"deadLetterTargetArn\": \"arn:aws:sqs:...:jobs-dlq\",\n  \"maxReceiveCount\": \"3\"\n}"],
+      crash: ["worker 當機，不會再延長不可見時間，也不會刪除訊息。", "<span class=\"c\"># 沒有任何指令送出</span>"],
+      expire: ["visibility timeout 到期由 SQS 自己發現，你不需要寫回收程序。", "<span class=\"c\"># SQS 內部計時，這一格你不用寫</span>"],
+      reclaim: ["訊息回到可見狀態，下一次 ReceiveMessage 就會被別的 worker 拿到。", "<span class=\"c\"># ApproximateReceiveCount: 1 → 2</span>"],
+      poison: ["接收次數在每次 ReceiveMessage 時就加 1，不管 worker 有沒有跑完。所以 worker 當機也算一次，超過 maxReceiveCount 時 SQS 直接把訊息搬到 DLQ。", "<span class=\"c\"># ApproximateReceiveCount 超過 maxReceiveCount (3)</span>\n<span class=\"c\"># SQS 自動搬到 jobs-dlq，你不用寫</span>"]
+    }
+  },
+  postgres: {
+    tab: "Postgres",
+    labels: { producer: "API server", pending: "status=pending", running: "status=running", worker: "worker-A", done: "status=done", delayed: "run_at > now()", dlq: "status=dead", reaper: "回收程序" },
+    notes: [
+      "<code>FOR UPDATE SKIP LOCKED</code> 讓 worker 跳過別人鎖住的列，十個 worker 同時查也各拿各的。",
+      "延遲任務和 backoff 都用 <code>run_at</code> 表示，時間沒到就選不到。",
+      "<code>WHERE locked_by = 'worker-A'</code> 防止已經被回收的舊 worker 回頭改掉別人的 job。",
+      "可以跟業務資料寫在同一個 transaction。量大時，大量輪詢會給 DB 帶來負擔。"
+    ],
+    steps: {
+      enqueue: ["job 跟業務資料寫在同一個 transaction：要嘛都成功，要嘛都失敗。Redis 和 SQS 做不到這一點。", "BEGIN;\nINSERT INTO orders (...) VALUES (...);\nINSERT INTO jobs (queue, payload)\n  VALUES ('video', '{\"videoId\":7}');\nCOMMIT;"],
+      take: ["SKIP LOCKED 讓每個 worker 跳過別人正在鎖的列，同時把狀態改成 running、寫入鎖的期限。", "UPDATE jobs SET status = 'running',\n  locked_by = 'worker-A',\n  locked_until = now() + interval '2 min',\n  attempts = attempts + 1\nWHERE id = (\n  SELECT id FROM jobs\n  WHERE status = 'pending' AND run_at <= now()\n  ORDER BY run_at\n  FOR UPDATE SKIP LOCKED\n  LIMIT 1\n) RETURNING *;"],
+      heartbeat: ["每分鐘把鎖的期限往後延。locked_by 條件確保只有持有鎖的 worker 能延長。", "UPDATE jobs\nSET locked_until = now() + interval '2 min'\nWHERE id = 42 AND locked_by = 'worker-A';"],
+      ack: ["標成 done。如果這列已經被回收給別人，locked_by 條件會讓這行更新 0 列。", "UPDATE jobs SET status = 'done', locked_by = NULL\nWHERE id = 42 AND locked_by = 'worker-A';"],
+      retry: ["還能重試：改回 pending，把 run_at 設到未來。不用搬到別的地方。", "UPDATE jobs SET status = 'pending',\n  run_at = now() + interval '30 seconds',\n  last_error = '...', locked_by = NULL\nWHERE id = 42;"],
+      requeue: ["不需要搬動。run_at 一到，取 job 的查詢條件就會成立。", "<span class=\"c\">-- 沒有任何指令</span>\n<span class=\"c\">-- WHERE status = 'pending' AND run_at <= now()</span>\n<span class=\"c\">-- 時間到了，這個條件就選得到它</span>"],
+      dead: ["這已經是最後一次嘗試：改成 dead。DLQ 在這裡只是一個狀態值。", "UPDATE jobs SET status = 'dead',\n  last_error = '...', locked_by = NULL\nWHERE id = 42;"],
+      crash: ["worker 當機，不會再更新 locked_until。這一列停在 running。", "<span class=\"c\">-- 沒有任何指令送出</span>"],
+      expire: ["回收程序定期查詢鎖期限已經過了、卻還是 running 的列。", "SELECT id FROM jobs\nWHERE status = 'running'\n  AND locked_until < now();"],
+      reclaim: ["把它們改回 pending，下一個 worker 的 SKIP LOCKED 查詢就會拿到。", "UPDATE jobs SET status = 'pending', locked_by = NULL\nWHERE status = 'running'\n  AND locked_until < now();"],
+      poison: ["回收程序放回之前先看嘗試次數。attempts 在取出那一行 UPDATE 就加過了，所以當機也算一次。到上限就改成 dead，不再放回 pending。", "UPDATE jobs SET\n  status = CASE WHEN attempts >= max_attempts\n                THEN 'dead' ELSE 'pending' END,\n  locked_by = NULL\nWHERE status = 'running'\n  AND locked_until < now();"]
+    }
+  }
+};
+
+const TAB_ORDER = [["redis"], ["sqs"], ["postgres"], ["compare", "三種對照"]];
+const state = { backend: "redis", scenario: "ok", step: 0 };
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const el = (tag, attrs = {}, parent) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); if (parent) parent.appendChild(n); return n; };
+
+/* SVG 建一次，之後只切 class 與文字 */
+const svg = $("svg");
+const defs = el("defs", {}, svg);
+["normal", "on"].forEach((k) => {
+  const m = el("marker", { id: "a-" + k, viewBox: "0 0 10 10", refX: "8", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+  el("path", { d: "M0 0 L10 5 L0 10 z", class: "arrow-" + k }, m);
+});
+const edgeEls = {};
+for (const [id, e] of Object.entries(EDGES)) {
+  const g = el("g", { class: "e" + (e.dashed ? " dashed" : "") }, svg);
+  const p = el("path", { d: e.d, "marker-end": "url(#a-normal)" }, g);
+  const t = el("text", { x: e.lx, y: e.ly, "text-anchor": e.anchor || "middle" }, g);
+  t.textContent = e.label;
+  edgeEls[id] = { g, p };
+}
+const nodeEls = {};
+for (const [id, n] of Object.entries(NODES)) {
+  const g = el("g", { class: "n " + (n.cls || "") }, svg);
+  el("rect", { x: n.x, y: n.y, width: W, height: H, rx: 8 }, g);
+  const role = el("text", { x: n.x + 12, y: n.y + 22, class: "role" }, g); role.textContent = n.role;
+  const label = el("text", { x: n.x + 12, y: n.y + 46, class: "label" }, g);
+  let down = null;
+  if (id === "worker") { down = el("text", { x: n.x + W - 12, y: n.y + 22, class: "down", "text-anchor": "end" }, g); }
+  nodeEls[id] = { g, label, down };
+}
+const token = el("g", { class: "token" }, svg);
+el("circle", { cx: 0, cy: 0, r: 15 }, token);
+const tokText = el("text", { x: 0, y: 3.5, "text-anchor": "middle" }, token); tokText.textContent = "#42";
+
+function renderTabs() {
+  $("tabs").innerHTML = "";
+  for (const [id, name] of TAB_ORDER) {
+    const b = document.createElement("button");
+    b.className = "tab"; b.setAttribute("role", "tab"); b.id = "tab-" + id;
+    b.innerHTML = name || BACKENDS[id].tab;
+    b.setAttribute("aria-selected", String(state.backend === id));
+    b.onclick = () => { location.hash = id; };
+    $("tabs").appendChild(b);
+  }
+}
+function renderScenarios() {
+  const box = $("scenarios");
+  box.querySelectorAll(".chip").forEach((c) => c.remove());
+  for (const s of SCENARIOS) {
+    const b = document.createElement("button");
+    b.className = "chip"; b.id = "sc-" + s.id; b.textContent = s.name;
+    b.setAttribute("aria-pressed", String(state.scenario === s.id));
+    b.onclick = () => { state.scenario = s.id; state.step = 0; render(); };
+    box.appendChild(b);
+  }
+}
+function render() {
+  renderTabs();
+  const isCompare = state.backend === "compare";
+  $("flow").hidden = isCompare; $("compare").hidden = !isCompare;
+  if (isCompare) return;
+  renderScenarios();
+  const B = BACKENDS[state.backend];
+  const sc = SCENARIOS.find((s) => s.id === state.scenario);
+  const key = sc.steps[state.step];
+  const shape = STEP_SHAPE[key];
+
+  const takes = sc.steps.slice(0, state.step + 1).filter((k) => k === "take").length;
+  const workerName = ["worker-A", "worker-B", "worker-C"][Math.max(0, takes - 1) % 3];
+  for (const [id, n] of Object.entries(nodeEls)) {
+    n.label.textContent = id === "worker" ? workerName : B.labels[id];
+    n.g.classList.toggle("on", shape.nodes.includes(id));
+    const crashed = id === "worker" && shape.crash;
+    n.g.classList.toggle("crashed", crashed);
+    if (n.down) n.down.textContent = crashed ? "已當機" : "";
+  }
+  svg.classList.add("stepping");
+  for (const [id, e] of Object.entries(edgeEls)) {
+    const on = shape.edges.includes(id);
+    e.g.classList.toggle("on", on);
+    e.p.setAttribute("marker-end", on ? "url(#a-on)" : "url(#a-normal)");
+  }
+  const at = NODES[shape.at];
+  token.setAttribute("transform", `translate(${at.x + W - 4} ${at.y + 4})`);
+
+  const stepsBox = $("steps"); stepsBox.innerHTML = "";
+  sc.steps.forEach((k, i) => {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.id = "step-" + i;
+    b.innerHTML = `<span class="num">${i + 1}</span><span>${STEP_SHAPE[k].title}</span>`;
+    if (i === state.step) b.setAttribute("aria-current", "step");
+    b.onclick = () => { state.step = i; render(); };
+    li.appendChild(b); stepsBox.appendChild(li);
+  });
+  const [text, code] = B.steps[key];
+  $("d-title").textContent = `${state.step + 1}. ${shape.title}`;
+  $("d-text").textContent = text;
+  const attLabel = state.backend === "sqs" ? "接收次數" : "嘗試次數";
+  $("d-attempts").innerHTML = `${attLabel}：<strong>${takes}</strong> / ${MAX_ATTEMPTS}` + (takes >= MAX_ATTEMPTS ? ` <span class="max">已達上限</span>` : "");
+  $("d-code").innerHTML = code.replace(/&/g, "&amp;").replace(/<(?!\/?span)/g, "&lt;");
+  $("prev").disabled = state.step === 0;
+  $("next").disabled = state.step === sc.steps.length - 1;
+  $("notes").innerHTML = B.notes.map((n) => `<li>${n}</li>`).join("");
+}
+$("prev").onclick = () => { if (state.step > 0) { state.step--; render(); } };
+$("next").onclick = () => { const sc = SCENARIOS.find((s) => s.id === state.scenario); if (state.step < sc.steps.length - 1) { state.step++; render(); } };
+document.addEventListener("keydown", (e) => {
+  if (state.backend === "compare" || e.target.closest("input, textarea")) return;
+  if (e.key === "ArrowRight") $("next").click();
+  if (e.key === "ArrowLeft") $("prev").click();
+});
+function fromHash() {
+  const h = location.hash.replace("#", "");
+  state.backend = ["redis", "sqs", "postgres", "compare"].includes(h) ? h : "redis";
+  state.step = 0;
+  render();
+}
+window.addEventListener("hashchange", fromHash);
+fromHash();
+</script>
+</body>
+</html>

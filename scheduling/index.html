@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>分散式排程</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: 每個分頁是一個模擬器，上方選策略，中間是時間軸，下方是結果判讀與程式碼 */
+:root {
+  --bg: #f3f6f7; --surface: #ffffff; --fg: #17222a; --muted: #5a6872; --line: #c5d0d5;
+  --accent: #0e6a88; --accent-soft: #dff0f5; --on-accent: #ffffff;
+  --ok: #1f7a4d; --ok-soft: #e2f3e9; --warn: #9a5806; --warn-soft: #fbefd9; --err: #b42318; --err-soft: #fbe4e2;
+  --code-bg: #edf2f4;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f1518; --surface: #162026; --fg: #e3ebee; --muted: #95a6ae; --line: #31434c;
+  --accent: #5cc3e0; --accent-soft: #15323c; --on-accent: #08161b;
+  --ok: #62c493; --ok-soft: #173326; --warn: #f0b35a; --warn-soft: #382910; --err: #f2867c; --err-soft: #3b1a18;
+  --code-bg: #0b1013; color-scheme: dark;
+} }
+:root[data-theme="dark"] {
+  --bg: #0f1518; --surface: #162026; --fg: #e3ebee; --muted: #95a6ae; --line: #31434c;
+  --accent: #5cc3e0; --accent-soft: #15323c; --on-accent: #08161b;
+  --ok: #62c493; --ok-soft: #173326; --warn: #f0b35a; --warn-soft: #382910; --err: #f2867c; --err-soft: #3b1a18;
+  --code-bg: #0b1013; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.65; }
+.wrap { max-width: 1100px; margin: 0 auto; padding-block: 28px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 20px; }
+header h1 { font-size: 1.7rem; line-height: 1.3; margin: 0 0 6px; text-wrap: balance; }
+header p { margin: 0; color: var(--muted); max-width: 70ch; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); }
+.tab { font: inherit; font-weight: 500; background: none; border: 0; color: var(--muted); padding: 10px 14px;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+.tab:hover { color: var(--fg); }
+.tab[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+
+section { display: flex; flex-direction: column; gap: 16px; }
+.lead { margin: 0; max-width: 72ch; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.controls .lbl { color: var(--muted); font-size: .85rem; letter-spacing: .04em; margin-right: 4px; min-width: 4.5em; }
+.chip { font: inherit; font-size: .9rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg);
+  padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.chip:hover { border-color: var(--accent); }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.toggle { display: inline-flex; gap: 8px; align-items: center; font-size: .9rem; cursor: pointer; }
+.toggle input { accent-color: var(--accent); width: 16px; height: 16px; }
+input[type="range"] { accent-color: var(--accent); width: min(320px, 100%); }
+.val { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+.scroll { overflow-x: auto; }
+svg.tl { display: block; width: 100%; min-width: 640px; height: auto; }
+svg text { font-family: var(--font-body); }
+
+/* 重複觸發的格子 */
+.grid { display: grid; grid-template-columns: 150px repeat(6, minmax(78px, 1fr)); min-width: 640px; font-size: .85rem; }
+.grid > div { padding: 8px 6px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: center; text-align: center; }
+.grid .rh { justify-content: flex-start; font-weight: 500; }
+.grid .ch { color: var(--muted); font-family: var(--font-mono); font-size: .8rem; }
+.grid .runs { font-weight: 700; border-bottom: 0; }
+.pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .78rem; line-height: 1.5; white-space: nowrap; border: 1px solid transparent; }
+.k-fire { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 700; }
+.k-blocked { color: var(--muted); border-color: var(--line); border-style: dashed; }
+.k-idle { color: var(--muted); }
+.k-down { background: var(--err-soft); color: var(--err); }
+.k-none { color: var(--muted); opacity: .6; }
+.n-ok { background: var(--ok-soft); color: var(--ok); }
+.n-bad { background: var(--err-soft); color: var(--err); }
+.n-miss { background: var(--warn-soft); color: var(--warn); }
+
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 820px) { .two { grid-template-columns: minmax(0, 1fr); } }
+.verdict { border-left: 4px solid var(--line); padding: 10px 14px; background: var(--surface); border-radius: 0 8px 8px 0; }
+.verdict.ok { border-left-color: var(--ok); } .verdict.bad { border-left-color: var(--err); } .verdict.warn { border-left-color: var(--warn); }
+.verdict strong { display: block; margin-bottom: 2px; }
+.verdict p { margin: 0; }
+h2 { margin: 0; font-size: 1.05rem; }
+h3 { margin: 0 0 6px; font-size: .95rem; }
+.card p { margin: 0 0 8px; } .card p:last-child { margin-bottom: 0; }
+pre { margin: 0; background: var(--code-bg); border-radius: 8px; padding: 12px 14px; overflow-x: auto;
+  font-family: var(--font-mono); font-size: .8rem; line-height: 1.6; color: var(--fg); }
+pre .c { color: var(--muted); }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px; }
+.stats .pill { font-size: .85rem; padding: 3px 10px; }
+
+.tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+table { border-collapse: collapse; width: 100%; min-width: 680px; font-size: .9rem; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: .82rem; letter-spacing: .04em; }
+tbody tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 700; white-space: nowrap; }
+.flow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: .9rem; }
+.flow .box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--surface); }
+.flow .box.hl { border-color: var(--accent); background: var(--accent-soft); }
+.flow .arr { color: var(--muted); font-family: var(--font-mono); }
+ul.tight { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.controls .toggles { display: flex; flex-direction: column; gap: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>分散式排程</h1>
+    <p>排程在單台機器上只是一行 crontab。部署到多台機器、遇到停機、執行時間又不固定時，會碰到三個問題：重複觸發、錯過的排程、執行重疊。每個分頁是一個小模擬器，切換策略就能看到結果。</p>
+  </header>
+
+  <div class="tabs" role="tablist" id="tabs"></div>
+
+  <!-- 重複觸發 -->
+  <section id="v-dup">
+    <p class="lead">同一份程式部署成 A、B、C 三台，每台都載入「每分鐘產生報表」這個排程。理想結果是每分鐘只產生 <strong>1</strong> 次。</p>
+    <div class="controls" id="dup-strats"><span class="lbl">策略</span></div>
+    <div class="controls"><span class="lbl">狀況</span>
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" id="dup-crash"> 機器 A 在 02:03 當機，之後沒有恢復</label>
+        <label class="toggle"><input type="checkbox" id="dup-crash2"> 02:02 負責放 job 的那台，在放之前當機（下一分鐘就恢復）</label>
+      </div>
+    </div>
+    <div class="card scroll"><div class="grid" id="dup-grid"></div></div>
+    <div class="two">
+      <div class="card"><h2 id="dup-title"></h2><p id="dup-text"></p><div id="dup-verdict"></div></div>
+      <div class="card"><h3>程式碼</h3><pre id="dup-code"></pre><p id="dup-note" style="margin-top:8px;color:var(--muted);font-size:.88rem"></p></div>
+    </div>
+  </section>
+
+  <!-- 錯過的排程 -->
+  <section id="v-missed" hidden>
+    <p class="lead">每小時整點執行一次。排程器在 01:30 停機、05:15 才恢復，02:00、03:00、04:00、05:00 這四次都錯過了。恢復之後要怎麼處理？</p>
+    <div class="controls" id="miss-policies"><span class="lbl">補跑策略</span></div>
+    <div class="controls" id="miss-kinds"><span class="lbl">這個 job</span></div>
+    <div class="card scroll"><svg class="tl" id="miss-svg" viewBox="0 0 760 165" role="img" aria-label="錯過排程的時間軸"></svg></div>
+    <div id="miss-verdict"></div>
+    <div class="two">
+      <div class="card">
+        <h3>判斷方式</h3>
+        <p>問一句：<strong>每一次執行，處理的是「它自己那個時段」的資料，還是「當下最新」的資料？</strong></p>
+        <ul class="tight">
+          <li>自己那個時段（每小時報表、每日結帳）→ 每一次都要補，缺一次就缺一段資料。</li>
+          <li>當下最新（同步商品庫存、更新快取）→ 補一次就夠，多跑只是重複做同一件事。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>補跑時的關鍵：用排程時間，不用現在時間</h3>
+<pre><span class="c">// 錯：四次補跑都在 05:15 執行，全部處理 05:00 那一小時</span>
+const hour = startOfHour(new Date())
+
+<span class="c">// 對：每個 job 帶著自己原本的排程時間</span>
+const hour = job.data.scheduledAt  <span class="c">// 02:00、03:00 …</span></pre>
+        <p style="margin-top:8px;color:var(--muted);font-size:.88rem">k8s CronJob 的預設行為是「只補最近一次」，而且要在 <code>startingDeadlineSeconds</code> 之內才補。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 執行重疊 -->
+  <section id="v-overlap" hidden>
+    <p class="lead">每 10 分鐘觸發一次。拖動滑桿改變每次執行要花多久，看執行時間超過間隔時，三種策略各自發生什麼事。</p>
+    <div class="controls"><span class="lbl">執行時間</span>
+      <input type="range" id="ov-dur" min="3" max="35" step="1" value="14" aria-label="每次執行時間（分鐘）">
+      <span class="val" id="ov-dur-val"></span>
+    </div>
+    <div class="controls" id="ov-policies"><span class="lbl">策略</span></div>
+    <div class="card scroll"><svg class="tl" id="ov-svg" viewBox="0 0 760 210" role="img" aria-label="執行重疊的時間軸"></svg></div>
+    <div class="stats" id="ov-stats"></div>
+    <div id="ov-verdict"></div>
+    <div class="two">
+      <div class="card">
+        <h3>三種策略</h3>
+        <ul class="tight">
+          <li><strong>Allow</strong>：不管上一次，照樣啟動。適合每次執行互不相干的工作。</li>
+          <li><strong>Forbid</strong>：上一次還在跑就跳過這次。最常用，適合會改同一批資料的工作。</li>
+          <li><strong>Replace</strong>：中止上一次，改跑新的。只有在「只在意最新一次的結果」時才用。</li>
+        </ul>
+        <p style="margin-top:8px;color:var(--muted);font-size:.88rem">這三個名字直接取自 k8s CronJob 的 <code>concurrencyPolicy</code>。</p>
+      </div>
+      <div class="card">
+        <h3>自己實作 Forbid</h3>
+<pre><span class="c">// 用一把鎖代表「這個排程正在執行」</span>
+const ok = await redis.set('running:report', id, 'NX', 'EX', 3600)
+if (!ok) return  <span class="c">// 上一次還沒結束，跳過</span>
+try { await runReport() }
+finally { await redis.del('running:report') }</pre>
+        <p style="margin-top:8px;color:var(--muted);font-size:.88rem">EX 要比最長執行時間還長，而且程序當機時鎖要能自己過期。這跟 job queue 的鎖是同一套思路。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 實作方式 -->
+  <section id="v-impl" hidden>
+    <div class="card">
+      <h2 style="margin-bottom:10px">排程器只負責「到時間就放一個 job」</h2>
+      <div class="flow">
+        <span class="box">排程器</span><span class="arr">→ 放入 job（jobId = 名稱:排程時間）→</span>
+        <span class="box hl">佇列</span><span class="arr">→</span><span class="box">Worker</span>
+      </div>
+      <p style="margin-top:10px">排程器不要自己執行工作。它只在時間到的時候放一個 job 進佇列，重試、DLQ、heartbeat、當機回收都沿用佇列已經有的機制。排程器本身變得很輕，就算重複觸發，也能靠 jobId 去重擋下來。</p>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th></th><th>週期排程（每天 02:00）</th><th>一次性延遲（30 分鐘後）</th></tr></thead>
+        <tbody>
+          <tr><td>Redis（BullMQ）</td><td>Job Scheduler（舊版叫 repeatable job）。BullMQ 算出下一次時間，放進 delayed ZSET</td><td><code>delay</code> 選項，同樣放進 delayed ZSET</td></tr>
+          <tr><td>SQS</td><td>SQS 本身沒有週期排程。用 EventBridge Scheduler 定時送訊息進 SQS</td><td><code>DelaySeconds</code> 最多 15 分鐘；更久的用 EventBridge Scheduler 的一次性排程</td></tr>
+          <tr><td>Postgres</td><td>pg_cron 擴充套件；或自建 schedules 表存 <code>next_run_at</code>，用 <code>SKIP LOCKED</code> 搶著觸發</td><td>直接 INSERT 一筆 <code>run_at</code> 在未來的 job</td></tr>
+          <tr><td>k8s CronJob</td><td>由叢集觸發，內建 <code>concurrencyPolicy</code> 與 <code>startingDeadlineSeconds</code></td><td>不適合，交給佇列的延遲任務</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="two">
+      <div class="card">
+        <h3>延遲任務和週期排程是兩件事</h3>
+        <p><strong>週期排程</strong>：固定節奏，數量少。例如每天 02:00 跑報表。</p>
+        <p><strong>延遲任務</strong>：一次性，綁定某個實體，數量可能很多。例如「訂單 #42 在 30 分鐘後若未付款就取消」，每筆訂單一個。</p>
+        <p>延遲任務要放進佇列並帶上執行時間。不要為每筆訂單建一個 cron。</p>
+      </div>
+      <div class="card">
+        <h3>延遲任務不需要時怎麼辦</h3>
+        <p>使用者在 30 分鐘內付款了，「取消訂單」這個 job 還在佇列裡。有兩種做法：</p>
+        <ul class="tight">
+          <li>付款時刪掉那個 job。要記住 jobId，而且刪除和執行之間可能有 race。</li>
+          <li><strong>job 執行時先檢查訂單狀態</strong>，已付款就直接結束。比較可靠，也符合冪等。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="card">
+      <h3>三層保護各管一件事</h3>
+      <div class="scroll">
+        <table style="min-width:560px">
+          <thead><tr><th>層</th><th>key</th><th>保證什麼</th><th>什麼時候需要</th></tr></thead>
+          <tbody>
+            <tr><td>唯一鍵去重</td><td><code>report:02:00</code></td><td>每個排程時間只有一個 job</td><td>觸發點不只一個時（幾乎都需要，當作最後一道保險）</td></tr>
+            <tr><td>佇列的鎖</td><td><code>lock:{jobId}</code></td><td>同一個 job 只有一個 worker 在處理</td><td>佇列內建，不用自己做</td></tr>
+            <tr><td>執行鎖</td><td><code>running:report</code></td><td>同一個排程的不同次執行不會同時跑</td><td>執行時間可能超過間隔，而且同時跑會互相干擾</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="margin-top:8px">只用去重：02:00 還沒跑完，02:10 的 job（不同 jobId）照樣開始。只用執行鎖：三個 02:00 的 job 不會同時跑，但會一個接一個跑三次。</p>
+    </div>
+    <div class="two">
+      <div class="card">
+        <h3>時區與夏令時間</h3>
+        <p>cron 預設用伺服器時區，通常是 UTC。「每天台灣時間 09:00」要嘛寫成 UTC 01:00，要嘛用排程器的時區設定（k8s CronJob 的 <code>spec.timeZone</code>、BullMQ 的 <code>tz</code>）。</p>
+        <p>有夏令時間的地區：春天時鐘往前撥，02:30 那天不存在，排程不會跑；秋天往回撥，01:30 出現兩次，可能跑兩次。去重鍵用 UTC 時間就不會重複。</p>
+      </div>
+      <div class="card">
+        <h3>整點尖峰</h3>
+        <p>大家都喜歡寫 <code>0 0 * * *</code>，結果所有排程在同一秒觸發，佇列瞬間湧入、下游被打爆。</p>
+        <ul class="tight">
+          <li>錯開分鐘：不重要的工作排在 <code>17 3 * * *</code> 這種時間。</li>
+          <li>加隨機延遲（jitter）：觸發後先等 0～N 秒再放 job。</li>
+          <li>靠 worker 的 concurrency 限制消化速度，讓佇列吸收尖峰。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="card">
+      <h3>最難發現的失敗：排程根本沒跑</h3>
+      <p>job 失敗會丟錯誤、會進 DLQ，有東西可以告警。排程沒觸發（設定寫錯、排程器掛了、CronJob 被暫停）卻什麼錯誤都沒有，常常要等到有人發現報表少了好幾天才知道。</p>
+      <p>解法是反過來監控：job 每次成功後送一個訊號（例如打一個 URL、寫入 <code>last_success_at</code>），監控端在預期時間內沒收到就告警。這種做法叫 dead man's switch，Healthchecks.io、Cronitor 這類服務就是專門做這件事的。</p>
+    </div>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const svgEl = (tag, attrs, parent, text) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); if (text != null) n.textContent = text; parent.appendChild(n); return n; };
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/<(?!\/?span)/g, "&lt;");
+function chips(boxId, items, current, onPick) {
+  const box = $(boxId);
+  box.querySelectorAll(".chip").forEach((c) => c.remove());
+  for (const it of items) {
+    const b = document.createElement("button");
+    b.className = "chip"; b.id = boxId + "-" + it.id; b.textContent = it.name;
+    b.setAttribute("aria-pressed", String(it.id === current));
+    b.onclick = () => onPick(it.id);
+    box.appendChild(b);
+  }
+}
+function verdict(id, kind, title, text) {
+  $(id).innerHTML = `<div class="verdict ${kind}"><strong>${title}</strong><p>${text}</p></div>`;
+}
+
+/* ---------- 重複觸發 ---------- */
+const TICKS = ["02:00", "02:01", "02:02", "02:03", "02:04", "02:05"];
+const DUP = {
+  none: {
+    name: "沒有保護", title: "每台機器各自觸發",
+    text: "每台都載入同一份排程，時間到就各自放一個 job。三台機器，每分鐘就產生三次報表。",
+    code: "<span class=\"c\">// 每台機器都跑這一行</span>\ncron.schedule('* * * * *', () =>\n  queue.add('report')\n)",
+    note: "單機開發時完全正常，部署成多台之後才會出問題，所以很容易漏掉。"
+  },
+  lock: {
+    name: "分散式鎖", title: "大家都搶，只有一台搶得到",
+    text: "時間到時三台都去搶同一把鎖，搶到的那台才放 job。鎖的 key 帶上排程時間，所以每一分鐘是不同的鎖。",
+    code: "const key = `lock:report:${scheduledAt}`\nconst ok = await redis.set(key, instanceId, 'NX', 'EX', 3600)\nif (ok) await queue.add('report', { scheduledAt })",
+    note: "key 帶上排程時間後，TTL 可以設得很長。如果 key 只叫 lock:report、TTL 又短，時鐘慢了一分鐘的機器會在鎖過期後再搶到一次。"
+  },
+  dedupe: {
+    name: "唯一鍵去重", title: "大家都放，佇列只收第一個",
+    text: "三台都照樣放 job，但 jobId 固定是「名稱 + 排程時間」。佇列看到相同的 jobId 就忽略，結果只有一個 job。",
+    code: "<span class=\"c\">// BullMQ：相同 jobId 的 add 會被忽略</span>\nawait queue.add('report', { scheduledAt },\n  { jobId: `report:${scheduledAt}` })\n\n<span class=\"c\">-- Postgres：用唯一索引擋</span>\nINSERT INTO jobs (dedupe_key, payload)\nVALUES ('report:2026-12-16T02:00', '{}')\nON CONFLICT (dedupe_key) DO NOTHING;",
+    note: "BullMQ 只在原本的 job 還存在時才擋得住。設了完成後立刻刪除（removeOnComplete），晚到的機器就會再放一次。"
+  },
+  leader: {
+    name: "Leader election", title: "選一台當 leader，只有它觸發",
+    text: "三台搶一份有期限的租約，搶到的當 leader，定期續約。只有 leader 會觸發排程，其他台待命。",
+    code: "<span class=\"c\"># 每台定期嘗試搶租約</span>\nSET scheduler:leader <instanceId> NX EX 30\n<span class=\"c\"># leader 每 10 秒續約</span>\nEXPIRE scheduler:leader 30",
+    note: "leader 當機到租約過期之間的排程會被漏掉。打開「機器 A 當機」就看得到 02:03 那一格是 0。所以通常要搭配下一個分頁的補跑策略。"
+  },
+  cronjob: {
+    name: "單點觸發（k8s CronJob）", title: "應用程式不負責排程",
+    text: "排程交給叢集或雲端服務（k8s CronJob、EventBridge Scheduler、Cloud Scheduler）。應用程式的機器只處理 job，完全不知道排程的存在。",
+    code: "apiVersion: batch/v1\nkind: CronJob\nspec:\n  schedule: \"* * * * *\"\n  concurrencyPolicy: Forbid\n  jobTemplate:\n    spec: ...",
+    note: "觸發點只有一個，問題最少。實務上常見的組合是：單點觸發，再加上唯一鍵去重當作最後一道保險。"
+  }
+};
+const dupState = { strat: "none", crash: false, crash2: false };
+function alive(inst, t) { return !(dupState.crash && inst === 0 && t >= 3); }
+function dupCell(inst, t) {
+  const s = dupState.strat;
+  if (!alive(inst, t)) return ["down", "已當機"];
+  const alives = [0, 1, 2].filter((i) => alive(i, t));
+  const c2 = dupState.crash2 && t === 2;
+  if (s === "none") {
+    if (c2 && inst === alives[t % alives.length]) return ["down", "放之前當機"];
+    return ["fire", "放入 job"];
+  }
+  if (s === "lock" || s === "dedupe") {
+    const winner = alives[t % alives.length];
+    if (c2 && inst === winner) return ["down", s === "lock" ? "搶到鎖後當機" : "放之前當機"];
+    if (c2 && s === "dedupe") {
+      const next = alives[(t + 1) % alives.length];
+      return inst === next ? ["fire", "放入 job"] : ["blocked", "重複，被忽略"];
+    }
+    if (inst === winner) return ["fire", "放入 job"];
+    return ["blocked", s === "lock" ? "沒搶到鎖" : "重複，被忽略"];
+  }
+  if (s === "leader") {
+    let leader = 0;
+    if (dupState.crash && t === 3) leader = -1;
+    if (dupState.crash && t >= 4) leader = 1;
+    if (c2 && inst === leader) return ["down", "放之前當機"];
+    if (inst === leader) return ["fire", "放入 job"];
+    if (leader === -1 && inst !== 0) return ["idle", "等租約過期"];
+    return ["idle", "待命"];
+  }
+  return ["none", "不負責排程"];
+}
+function renderDup() {
+  chips("dup-strats", Object.entries(DUP).map(([id, v]) => ({ id, name: v.name })), dupState.strat, (id) => { dupState.strat = id; renderDup(); });
+  const rows = [["機器 A", 0], ["機器 B", 1], ["機器 C", 2]];
+  const isCron = dupState.strat === "cronjob";
+  let html = `<div class="ch rh"></div>` + TICKS.map((t) => `<div class="ch">${t}</div>`).join("");
+  const runs = TICKS.map(() => 0);
+  for (const [name, inst] of rows) {
+    html += `<div class="rh">${name}</div>`;
+    TICKS.forEach((_, t) => {
+      const [k, label] = dupCell(inst, t);
+      if (k === "fire") runs[t]++;
+      html += `<div><span class="pill k-${k}">${label}</span></div>`;
+    });
+  }
+  if (isCron) {
+    html += `<div class="rh">CronJob（叢集）</div>`;
+    TICKS.forEach((_, t) => {
+      runs[t]++;
+      const label = dupState.crash2 && t === 2 ? "pod 重啟後放入" : "放入 job";
+      html += `<div><span class="pill k-fire">${label}</span></div>`;
+    });
+  }
+  html += `<div class="rh runs">報表實際產生</div>`;
+  runs.forEach((n) => {
+    const cls = n === 1 ? "n-ok" : n === 0 ? "n-miss" : "n-bad";
+    html += `<div class="runs"><span class="pill ${cls}">${n} 次</span></div>`;
+  });
+  $("dup-grid").innerHTML = html;
+  const d = DUP[dupState.strat];
+  $("dup-title").textContent = d.title;
+  $("dup-text").textContent = d.text;
+  $("dup-code").innerHTML = esc(d.code);
+  $("dup-note").textContent = d.note;
+  const extra = runs.filter((n) => n > 1).length, miss = runs.filter((n) => n === 0).length;
+  if (extra) verdict("dup-verdict", "bad", `有 ${extra} 分鐘重複產生`, "報表被產生了好幾次。如果這個 job 是寄信或扣款，使用者就會收到好幾封信、被扣好幾次款。");
+  else if (miss && dupState.crash2 && runs[2] === 0 && dupState.strat === "lock") verdict("dup-verdict", "warn", "02:02 漏掉了", "搶到鎖的機器在放 job 之前當機，其他台看到鎖已經被拿走就放棄了。拿鎖和放 job 是兩次寫入，中間掛掉就停在一半。換成「唯一鍵去重」再看一次。");
+  else if (miss) verdict("dup-verdict", "warn", `有 ${miss} 分鐘完全沒產生`, "沒有重複，但當機那段時間的排程漏掉了。要不要補，看「錯過的排程」那一頁。");
+  else verdict("dup-verdict", "ok", "每分鐘剛好 1 次", "這個策略在目前的狀況下結果正確。");
+}
+$("dup-crash").onchange = (e) => { dupState.crash = e.target.checked; renderDup(); };
+$("dup-crash2").onchange = (e) => { dupState.crash2 = e.target.checked; renderDup(); };
+
+/* ---------- 錯過的排程 ---------- */
+const MISS_POLICIES = [{ id: "all", name: "全部補跑" }, { id: "once", name: "只補最近一次" }, { id: "skip", name: "不補" }];
+const MISS_KINDS = [{ id: "window", name: "處理自己那個時段（每小時報表）" }, { id: "latest", name: "同步當下最新資料" }];
+const missState = { policy: "once", kind: "window" };
+const MISS_VERDICT = {
+  window: {
+    all: ["ok", "四個時段都補齊了", "每一次補跑都要用自己的排程時間決定處理哪個時段，不能用 now()，否則四次都會處理 05:00 那一小時。"],
+    once: ["bad", "02:00、03:00、04:00 三個時段的報表永遠缺了", "只補了 05:00 那一次。對時段型的 job，每一次都對應一段不會再出現的資料。"],
+    skip: ["bad", "02:00 到 05:00 四個時段全部缺了", "下一次執行是 06:00，處理的是 06:00 那一小時，前面四段沒有人會再處理。"]
+  },
+  latest: {
+    all: ["warn", "連續跑四次，做的是同一件事", "每一次都抓當下最新的資料，四次結果一樣。浪費資源，還可能在恢復的瞬間對下游造成一波尖峰。"],
+    once: ["ok", "補一次就同步到最新", "對「當下最新」型的 job，這是最合適的策略，也是 k8s CronJob 的預設行為。"],
+    skip: ["warn", "資料要等到 06:00 才更新", "05:15 到 06:00 之間的資料是舊的。如果這 45 分鐘可以接受，不補也行。"]
+  }
+};
+function renderMissed() {
+  chips("miss-policies", MISS_POLICIES, missState.policy, (id) => { missState.policy = id; renderMissed(); });
+  chips("miss-kinds", MISS_KINDS, missState.kind, (id) => { missState.kind = id; renderMissed(); });
+  const svg = $("miss-svg"); svg.innerHTML = "";
+  const x = (h) => 40 + h * 85;
+  const axisY = 128;
+  svgEl("rect", { x: x(1.5), y: 30, width: x(5.25) - x(1.5), height: axisY - 30, fill: "var(--err-soft)" }, svg);
+  svgEl("text", { x: x(1.5) + 6, y: 22, fill: "var(--err)", "font-size": 11, "font-weight": 700 }, svg, "排程器停機 01:30–05:15");
+  svgEl("line", { x1: x(5.25), x2: x(5.25), y1: 30, y2: axisY, stroke: "var(--ok)", "stroke-width": 2 }, svg);
+  svgEl("text", { x: x(5.25) + 6, y: 22, fill: "var(--ok)", "font-size": 11, "font-weight": 700 }, svg, "05:15 恢復");
+  svgEl("line", { x1: 30, x2: 730, y1: axisY, y2: axisY, stroke: "var(--line)", "stroke-width": 1.5 }, svg);
+  for (let h = 0; h <= 8; h++) {
+    const missed = h >= 2 && h <= 5;
+    svgEl("line", { x1: x(h), x2: x(h), y1: axisY - 6, y2: axisY + 6, stroke: missed ? "var(--err)" : "var(--muted)", "stroke-width": 1.5 }, svg);
+    svgEl("text", { x: x(h), y: axisY + 22, "text-anchor": "middle", fill: missed ? "var(--err)" : "var(--muted)", "font-size": 11, "font-family": "var(--font-mono)" }, svg, String(h).padStart(2, "0") + ":00");
+    if (missed) svgEl("text", { x: x(h), y: axisY - 12, "text-anchor": "middle", fill: "var(--err)", "font-size": 10 }, svg, "錯過");
+  }
+  const runAt = (cx, cy, color) => svgEl("circle", { cx, cy, r: 7, fill: color }, svg);
+  [0, 1, 6, 7, 8].forEach((h) => runAt(x(h), 100, "var(--accent)"));
+  const catchUp = missState.policy === "all" ? [2, 3, 4, 5] : missState.policy === "once" ? [5] : [];
+  catchUp.forEach((h, i) => {
+    const cy = 100 - i * 20;
+    runAt(x(5.25), cy, "var(--warn)");
+    svgEl("text", { x: x(5.25) + 12, y: cy + 4, fill: "var(--warn)", "font-size": 11, "font-weight": 700 }, svg, "補 " + String(h).padStart(2, "0") + ":00");
+  });
+  const [k, t, p] = MISS_VERDICT[missState.kind][missState.policy];
+  verdict("miss-verdict", k, t, p);
+}
+
+/* ---------- 執行重疊 ---------- */
+const OV_POLICIES = [{ id: "allow", name: "Allow" }, { id: "forbid", name: "Forbid" }, { id: "replace", name: "Replace" }];
+const ovState = { policy: "forbid", dur: 14 };
+function simulate(policy, d) {
+  const ticks = [0, 10, 20, 30, 40, 50];
+  const runs = [], skipped = [];
+  if (policy === "allow") {
+    const laneEnds = [];
+    for (const t of ticks) {
+      let lane = laneEnds.findIndex((e) => e <= t);
+      if (lane === -1) { lane = laneEnds.length; laneEnds.push(0); }
+      laneEnds[lane] = t + d;
+      runs.push({ start: t, end: t + d, lane });
+    }
+  } else if (policy === "forbid") {
+    let curEnd = -1;
+    for (const t of ticks) {
+      if (t < curEnd) { skipped.push(t); continue; }
+      runs.push({ start: t, end: t + d, lane: 0 }); curEnd = t + d;
+    }
+  } else {
+    let cur = null;
+    for (const t of ticks) {
+      if (cur && cur.end > t) { cur.end = t; cur.killed = true; }
+      cur = { start: t, end: t + d, lane: 0 }; runs.push(cur);
+    }
+  }
+  return { runs, skipped };
+}
+function renderOverlap() {
+  chips("ov-policies", OV_POLICIES, ovState.policy, (id) => { ovState.policy = id; renderOverlap(); });
+  const d = ovState.dur;
+  $("ov-dur-val").textContent = d + " 分鐘";
+  const { runs, skipped } = simulate(ovState.policy, d);
+  const svg = $("ov-svg"); svg.innerHTML = "";
+  const x = (m) => 40 + m * 11.5;
+  const laneY = (l) => 26 + l * 34;
+  const axisY = 172;
+  for (let m = 0; m <= 60; m += 10) {
+    svgEl("line", { x1: x(m), x2: x(m), y1: 16, y2: axisY, stroke: "var(--line)", "stroke-dasharray": "2 4" }, svg);
+    svgEl("text", { x: x(m), y: axisY + 20, "text-anchor": "middle", fill: "var(--muted)", "font-size": 11, "font-family": "var(--font-mono)" }, svg, m + " 分");
+  }
+  svgEl("line", { x1: 30, x2: x(60) + 10, y1: axisY, y2: axisY, stroke: "var(--muted)", "stroke-width": 1.5 }, svg);
+  runs.forEach((r) => {
+    const y = laneY(r.lane), end = Math.min(r.end, 60);
+    const done = !r.killed && r.end <= 60;
+    const color = r.killed ? "var(--err)" : "var(--accent)";
+    svgEl("rect", { x: x(r.start), y, width: Math.max(2, x(end) - x(r.start)), height: 22, rx: 4, fill: r.killed ? "var(--err-soft)" : "var(--accent-soft)", stroke: color, "stroke-width": 1.5 }, svg);
+    const label = r.killed ? "中止" : done ? "完成" : "執行中…";
+    if (x(end) - x(r.start) > 34) svgEl("text", { x: x(r.start) + 6, y: y + 15, fill: color, "font-size": 11, "font-weight": 700 }, svg, label);
+    svgEl("path", { d: `M${x(r.start)} ${axisY} l-5 9 h10 z`, fill: "var(--accent)" }, svg);
+  });
+  skipped.forEach((t) => {
+    svgEl("path", { d: `M${x(t) - 5} ${axisY - 5} l10 10 M${x(t) + 5} ${axisY - 5} l-10 10`, stroke: "var(--warn)", "stroke-width": 2.5 }, svg);
+    svgEl("text", { x: x(t), y: axisY - 10, "text-anchor": "middle", fill: "var(--warn)", "font-size": 11, "font-weight": 700 }, svg, "跳過");
+  });
+  const completed = runs.filter((r) => !r.killed && r.end <= 60).length;
+  const killed = runs.filter((r) => r.killed).length;
+  const maxConc = ovState.policy === "allow" ? Math.max(...runs.map((r) => r.lane)) + 1 : 1;
+  $("ov-stats").innerHTML = [
+    ["n-ok", `完成 ${completed} 次`], ["n-miss", `跳過 ${skipped.length} 次`], ["n-bad", `中止 ${killed} 次`],
+    [maxConc > 1 ? "n-bad" : "n-ok", `最多同時 ${maxConc} 個`]
+  ].map(([c, t]) => `<span class="pill ${c}">${t}</span>`).join("");
+  if (d <= 10) verdict("ov-verdict", "ok", "執行時間沒有超過間隔", "每一次都在下一次觸發前結束，三種策略的結果一樣。把滑桿拉到 10 分鐘以上再看看。");
+  else if (ovState.policy === "allow") verdict("ov-verdict", "bad", `最多 ${maxConc} 個同時在跑`, "如果它們改的是同一批資料，會互相覆蓋。執行時間越長，同時執行的數量越多，最後會拖垮資源。");
+  else if (ovState.policy === "forbid") verdict("ov-verdict", "warn", `跳過了 ${skipped.length} 次`, "資料是安全的，但實際執行頻率比設定的低。如果每次跳過都很正常，代表間隔設得太短。");
+  else verdict("ov-verdict", "bad", "每一次都在完成前被中止", "下一次觸發時上一次還沒跑完，就被砍掉重來，結果一次都沒有完成。執行時間超過間隔時，不要用 Replace。");
+}
+$("ov-dur").oninput = (e) => { ovState.dur = Number(e.target.value); renderOverlap(); };
+
+/* ---------- 分頁 ---------- */
+const VIEWS = [["dup", "重複觸發", renderDup], ["missed", "錯過的排程", renderMissed], ["overlap", "執行重疊", renderOverlap], ["impl", "實作方式", null]];
+function show() {
+  const h = location.hash.replace("#", "");
+  const cur = VIEWS.some((v) => v[0] === h) ? h : "dup";
+  $("tabs").innerHTML = "";
+  for (const [id, name, fn] of VIEWS) {
+    const b = document.createElement("button");
+    b.className = "tab"; b.id = "tab-" + id; b.setAttribute("role", "tab"); b.textContent = name;
+    b.setAttribute("aria-selected", String(id === cur));
+    b.onclick = () => { location.hash = id; };
+    $("tabs").appendChild(b);
+    $("v-" + id).hidden = id !== cur;
+    if (id === cur && fn) fn();
+  }
+}
+window.addEventListener("hashchange", show);
+show();
+</script>
+</body>
+</html>

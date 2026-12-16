@@ -39,12 +39,12 @@
 
 1. **分散式系統只能保證「至少一次」**。做完和回報做完之間一定有空隙，所以每個會重跑的東西都要冪等。
 2. **兩個系統的兩次寫入，中間一定可能停在一半**（dual write）。拿鎖再放 job、寫 DB 再放 Redis 都是這個問題。解法是讓它變成一次寫入（transaction、唯一鍵），或接受重複再用冪等處理。
-3. **「還活著」要靠持續的訊號證明**。heartbeat、會過期的鎖、leader 的租約，都是同一個做法：停止續期就代表死了。
+3. **「還活著」要靠持續的訊號證明**。heartbeat、會過期的鎖、leader 的租約，都是同一個做法：停止續期，就推定它死了。推定不等於確定：GC 暫停或網路斷線的程序其實還活著，醒來後會以為自己還持有鎖。所以寫入的那一端還要檢查持有者（Postgres 的 `locked_by` 條件、Redis 用 Lua 比對值、Kleppmann 文章裡的 fencing token）。
 4. **重試只對「下一次可能不一樣」的錯誤有用**。
 
 ## 進階閱讀（跨主題）
 
-- [Designing Data-Intensive Applications](https://dataintensive.net/)（Martin Kleppmann）
+- [Designing Data-Intensive Applications](https://dataintensive.net/)（Martin Kleppmann）。下面是第一版的章號，第二版章節有重排。
   - 第 8 章〈The Trouble with Distributed Systems〉：為什麼不能相信時鐘、為什麼程序會「以為自己還持有鎖」。
   - 第 11 章〈Stream Processing〉：queue 和 log（Kafka）的差別、投遞語意。
 - [AWS Builders' Library: Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)：Amazon 自己怎麼設計重試。

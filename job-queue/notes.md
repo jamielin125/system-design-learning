@@ -33,7 +33,7 @@ pending ──取出並上鎖──▶ running ──成功──▶ done
 | | Redis（BullMQ） | SQS | Postgres |
 |---|---|---|---|
 | 最大優勢 | 快、功能多 | 不用維運、量再大都撐得住 | 可以跟業務資料寫在同一個 transaction |
-| 主要弱點 | 資料在記憶體，沒開 AOF 重啟會遺失 | 延遲最多 15 分鐘、標準佇列會重複投遞 | 量大時輪詢給 DB 帶來負擔 |
+| 主要弱點 | 資料在記憶體，沒開 AOF 的話重啟會遺失最近一次快照之後的 job | 延遲最多 15 分鐘、標準佇列會重複投遞 | 量大時輪詢給 DB 帶來負擔 |
 
 - 量不大、已經有 Postgres → DB，少一個會壞的元件。
 - Node 專案、需要延遲或優先權 → Redis + BullMQ。
@@ -54,6 +54,12 @@ pending ──取出並上鎖──▶ running ──成功──▶ done
 所以系統只能保證「至少一次」，冪等把它變成「效果上剛好一次」。
 
 **為什麼重要**：寄信、扣款這類有副作用的動作，重跑一次就是使用者收到兩封信、被扣兩次款。
+
+**怎麼做**（網頁底部有程式碼）：
+
+- 副作用是 DB 寫入：把「記錄做過了」和寫入放在同一個 transaction。
+- 副作用是外部呼叫（寄信、金流）：優先用對方的 idempotency key；沒有的話先做、成功後才記錄，接受極小機率的重複。
+- **不要「先記錄再做」外部呼叫**：紀錄 commit 之後、真的寄出之前當機，重跑會以為做過了，信永遠寄不出去。這是把「至少一次」變成了「最多一次」。
 
 **我原本以為**：只有 worker 晚回 ack 才會重跑。
 
@@ -78,7 +84,7 @@ pending ──取出並上鎖──▶ running ──成功──▶ done
 它解決的兩難：timeout 設短，長任務會被當成死掉、交給第二個 worker；timeout 設長，worker 真的死了要等很久才有人接手。Heartbeat 讓「跑很久」和「死了很快被發現」同時成立。
 
 - BullMQ 自動續期（lock renewal）。
-- SQS 要自己呼叫 `ChangeMessageVisibility`。
+- SQS 要自己呼叫 `ChangeMessageVisibility`。上限是從第一次收到訊息起 12 小時，續期不會重置這個上限。
 - Postgres 自己 `UPDATE locked_until`。
 
 **為什麼重要**：沒有它，長任務只能在「重複執行」和「當機後等很久」之間選一個。
@@ -111,12 +117,12 @@ pending ──取出並上鎖──▶ running ──成功──▶ done
 | 步驟 | Redis | SQS | Postgres |
 |---|---|---|---|
 | 放進去 | `LPUSH q:wait` | `SendMessage` | `INSERT` |
-| 取出並上鎖 | `BLMOVE` + `SET lock PX` | `ReceiveMessage` | `UPDATE … FOR UPDATE SKIP LOCKED` |
+| 取出並上鎖 | `BLMOVE` + `SET lock PX` | `ReceiveMessage` | `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)` |
 | Heartbeat | `PEXPIRE lock` | `ChangeMessageVisibility` | `UPDATE locked_until` |
 | Ack | `LREM` + `DEL lock` | `DeleteMessage` | `UPDATE status = 'done'` |
 | Backoff | `ZADD q:delayed` | 改 visibility timeout | 改 `run_at` |
 | 當機回收 | 背景程序檢查鎖 | 自動 | 背景程序檢查 `locked_until` |
-| DLQ | 另一個 List | 另一個 queue | `status = 'dead'` |
+| DLQ | 另一個 ZSET（failed） | 另一個 queue | `status = 'dead'` |
 
 幾個關鍵細節：
 
@@ -140,7 +146,7 @@ job 在 active，鎖還在    → 有人在做，不要動
 job 在 active，鎖不見了  → worker 停止續期了，可以回收
 ```
 
-鎖的值寫 `worker-A` 還有第二個用途：ack 時確認 job 還屬於自己。卡住太久的舊 worker 醒來想 ack，會發現鎖已經不是自己的。
+鎖的值寫 `worker-A` 還有第二個用途：ack 時確認 job 還屬於自己。卡住太久的舊 worker 醒來想 ack，會發現鎖已經不是自己的。這個確認要跟續期、刪鎖在同一個原子操作裡做（Redis 用 Lua 比對值再動作；Postgres 在 `UPDATE` 加 `AND locked_by = 'worker-A'`），分兩步做的話，中間鎖可能已經換人。
 
 **為什麼重要**：沒有鎖，回收程序只能「從不回收」或「超過固定時間就回收」，兩個都錯。
 
@@ -155,7 +161,10 @@ job 在 active，鎖不見了  → worker 停止續期了，可以回收
 實務上還要做三件事：
 
 1. **Graceful shutdown**：部署時收到 SIGTERM，停止取新 job，手上的做完或主動放回佇列，不要依賴鎖過期。
-2. **防毒訊息（poison message）**：某個 job 每次都把 worker 弄垮，它會永遠在 worker 之間輪流，因為 worker 每次都來不及執行「判斷要不要重試」的程式碼。所以**嘗試次數要在取出時就加 1**，當機也算一次，到上限就進 DLQ。（BullMQ：`maxStalledCount`；SQS：`ApproximateReceiveCount` 在 receive 時就加；Postgres：取出那行 `UPDATE` 就 `attempts + 1`。）
+2. **防毒訊息（poison message）**：某個 job 每次都把 worker 弄垮，它會永遠在 worker 之間輪流，因為 worker 每次都來不及執行「判斷要不要重試」的程式碼。所以**當機也要算一次**，到上限就進 DLQ。三種實作的做法：
+   - BullMQ：用另一個計數器 `stalledCounter` 算 job 被回收幾次，超過 `maxStalledCount`（預設 1，第二次被回收就判失敗）就移進 failed。一般的 `attemptsMade` 是在失敗時才加，不會算到當機。
+   - SQS：`ApproximateReceiveCount` 在每次 receive 時就加 1，超過 `maxReceiveCount` 時由 SQS 搬進 DLQ。
+   - Postgres：取出那行 `UPDATE` 就 `attempts = attempts + 1`，回收程序看到次數到上限就改成 `dead`。
 3. **做到一半的副作用**：靠冪等處理，佇列幫不上忙。
 
 **為什麼重要**：毒訊息會讓所有 worker 輪流 crash loop，看起來像整個系統掛了。
@@ -198,7 +207,7 @@ job 在 active，鎖不見了  → worker 停止續期了，可以回收
 
 - **要監控「最老的 job 等了多久」，不只看佇列深度**。深度 1000 但每秒消化 500 沒事，深度 10 但卡了一小時就有事。SQS 的指標叫 `ApproximateAgeOfOldestMessage`。
 - **Backoff 要加 jitter**。一批 job 同時失敗、同樣的間隔重試，會在同一秒再次打向下游。加隨機值把它們錯開。
-- **Exactly-once 是行銷用語**。Kafka 的 exactly-once 只在 Kafka 內部成立；一旦 worker 去呼叫外部 API、寫外部資料庫，又回到「至少一次 + 冪等」。
+- **Exactly-once 有適用範圍**。Kafka 的 exactly-once 預設只在 Kafka 內部成立（讀 Kafka、寫 Kafka）。worker 去呼叫外部 API、寫外部資料庫時，除非外部系統配合（例如輸出和 offset 寫在同一個 transaction），否則又回到「至少一次＋冪等」。
 - **Backpressure**：佇列堆積時要決定 producer 怎麼辦（拒收、降級、告警），不能無限堆積。佇列吸收得了尖峰，吸收不了「長期處理量不足」。
 - **大 payload 不要塞進佇列**。SQS 訊息有大小上限，Redis 吃記憶體。檔案放 S3，job 只帶路徑。
 - **Workflow engine（Temporal、Step Functions）**：多步驟流程（扣庫存 → 付款 → 通知）中間任一步失敗要補償時，自己用佇列串會很痛苦，這時才需要它。
@@ -208,8 +217,8 @@ job 在 active，鎖不見了  → worker 停止續期了，可以回收
 **先讀這些（文件，有具體機制）**
 
 - [Amazon SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html)：visibility timeout 講得最清楚的一份文件。
-- [Amazon SQS dead-letter queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html)：redrive policy、什麼時候不該用 DLQ。
-- [BullMQ: Stalled jobs](https://docs.bullmq.io/guide/workers/stalled-jobs)：Redis 版的鎖過期與回收、`maxStalledCount`。
+- [Amazon SQS dead-letter queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html)：redrive policy 怎麼設定。
+- [BullMQ: Stalled jobs](https://docs.bullmq.io/guide/workers/stalled-jobs)：Redis 版的鎖過期與回收。`maxStalledCount` 的預設值這頁沒寫，要看 API 文件的 WorkerOptions。
 - [PostgreSQL SELECT（The Locking Clause 一節）](https://www.postgresql.org/docs/current/sql-select.html)：`FOR UPDATE SKIP LOCKED` 的官方說明。
 
 **再讀這些（設計取捨）**

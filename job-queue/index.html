@@ -177,14 +177,14 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
           <tr><td>Ack</td><td><code>LREM</code> + <code>DEL lock</code></td><td><code>DeleteMessage</code></td><td><code>UPDATE status = 'done'</code></td></tr>
           <tr><td>Backoff</td><td><code>ZADD q:delayed</code></td><td>改 visibility timeout</td><td>改 <code>run_at</code></td></tr>
           <tr><td>當機回收</td><td>背景程序檢查鎖還在不在</td><td>timeout 到期自動回收</td><td>背景程序檢查 <code>locked_until</code></td></tr>
-          <tr><td>DLQ</td><td>另一個 List</td><td>另一個 queue（redrive policy）</td><td><code>status = 'dead'</code></td></tr>
+          <tr><td>DLQ</td><td>另一個 ZSET（failed）</td><td>另一個 queue（redrive policy）</td><td><code>status = 'dead'</code></td></tr>
           <tr><td>這些邏輯誰寫</td><td>函式庫（BullMQ）</td><td>AWS</td><td>自己寫，或用 pg-boss</td></tr>
         </tbody>
       </table>
     </div>
     <div class="pick">
       <div><h3>量不大、已經有 Postgres</h3><p>用 DB。少一個會壞的元件，而且 job 可以跟業務資料在同一個 transaction 裡寫入。</p></div>
-      <div><h3>Node 專案、需要延遲或優先權</h3><p>用 Redis + BullMQ。功能最完整，記得開 AOF persistence，否則重啟會遺失 job。</p></div>
+      <div><h3>Node 專案、需要延遲或優先權</h3><p>用 Redis + BullMQ。功能最完整，記得開 AOF persistence，否則重啟會遺失最近一次快照之後的 job。</p></div>
       <div><h3>在 AWS、量大或不想維運</h3><p>用 SQS。超過 15 分鐘的延遲任務另外交給排程服務。</p></div>
     </div>
   </section>
@@ -194,14 +194,17 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     <div>
       <h3>冪等：重跑不能出錯</h3>
       <p>佇列只保證「至少一次」。做完和 ack 之間一定有空隙，worker 在空隙裡當機，job 就會重跑。所以重跑的結果要跟跑一次一樣。</p>
-<pre><span class="c">-- 做法 1：記錄做過的 key，做之前先佔位</span>
-INSERT INTO processed (key) VALUES ('mail:order:42')
-ON CONFLICT DO NOTHING;  <span class="c">-- 影響 0 列 = 做過了，直接結束</span>
+<pre><span class="c">-- 副作用是 DB 寫入：紀錄和寫入放同一個 transaction</span>
+BEGIN;
+INSERT INTO processed (key) VALUES ('points:order:42')
+  ON CONFLICT DO NOTHING;  <span class="c">-- 影響 0 列 = 做過了，ROLLBACK</span>
+UPDATE wallets SET points = points + 100 WHERE user_id = 7;
+COMMIT;
 
-<span class="c">-- 做法 2：條件式更新，只有狀態對才改</span>
+<span class="c">-- 條件式更新：只有狀態對才改</span>
 UPDATE orders SET status = 'cancelled'
 WHERE id = 42 AND status = 'unpaid';</pre>
-      <p>呼叫第三方 API 時，優先找它有沒有 idempotency key 參數（金流 API 通常有）。</p>
+      <p><strong>寄信、呼叫外部 API 不能「先記錄再做」</strong>：紀錄 commit 之後、寄信之前當機，重跑會以為做過了，信永遠寄不出去。外部呼叫優先用對方的 idempotency key（金流 API 通常有）；沒有的話就先做、成功後才記錄，接受極小機率的重複。</p>
     </div>
     <div>
       <h3>Outbox：讓 job 跟業務資料一起成功</h3>
@@ -289,25 +292,25 @@ const SCENARIOS = [
 const BACKENDS = {
   redis: {
     tab: "Redis <code>BullMQ</code>",
-    labels: { producer: "API server", pending: "q:wait (List)", running: "q:active (List)", worker: "worker-A", done: "job 標成 done", delayed: "q:delayed (ZSET)", dlq: "q:failed (List)", reaper: "stalled 檢查程序" },
+    labels: { producer: "API server", pending: "q:wait (List)", running: "q:active (List)", worker: "worker-A", done: "job 標成 done", delayed: "q:delayed (ZSET)", dlq: "q:failed (ZSET)", reaper: "stalled 檢查程序" },
     notes: [
       "<code>BLMOVE</code> 是原子操作，兩個 worker 不會拿到同一個 job。",
       "ack 那幾步要一起成功，BullMQ 用 Lua script 讓它們在 Redis 裡一次執行完。",
-      "鎖用 TTL 表示 worker 還活著：worker 死了就停止續期，鎖自然消失。",
-      "資料在記憶體。沒開 AOF persistence 的話，Redis 重啟會遺失 job。"
+      "鎖用 TTL 表示 worker 還活著：worker 死了就停止續期，鎖自然消失。續期和刪鎖前都要先確認鎖的值還是自己，BullMQ 用 Lua 一次做完。",
+      "資料在記憶體。沒開 AOF persistence 的話，Redis 重啟會遺失最近一次快照之後的 job。"
     ],
     steps: {
       enqueue: ["把 job 內容寫進 hash，id 推進等待中的 List。", "HSET job:42 data '{\"videoId\":7}' attempts 0\nLPUSH q:wait 42"],
       take: ["BLMOVE 阻塞等待，有 job 就原子地從 wait 搬到 active，接著上鎖並把嘗試次數加 1。", "BLMOVE q:wait q:active RIGHT LEFT 0\nSET lock:42 worker-A PX 30000\nHINCRBY job:42 attempts 1"],
-      heartbeat: ["每 15 秒把鎖的 TTL 延回 30 秒。只要 worker 活著，鎖就不會過期。", "PEXPIRE lock:42 30000"],
-      ack: ["從 active 移除、標成 done、刪鎖。三步要一起成功，所以 BullMQ 包成一支 Lua script。", "LREM q:active 1 42\nHSET job:42 status done\nDEL lock:42"],
+      heartbeat: ["每 15 秒把鎖的 TTL 延回 30 秒。只要 worker 活著，鎖就不會過期。續期前要先確認鎖的值還是自己，否則可能幫已經接手的別人續期。", "<span class=\"c\"># Lua 一次做完：值相符才續期</span>\nif GET lock:42 == 'worker-A' then\n  PEXPIRE lock:42 30000\nend"],
+      ack: ["從 active 移除、標成 done、刪鎖。三步要一起成功，而且要先確認鎖還是自己的，所以 BullMQ 包成一支 Lua script。", "<span class=\"c\"># Lua 一次做完，先確認 lock:42 的值是 worker-A</span>\nLREM q:active 1 42\nHSET job:42 status done\nDEL lock:42"],
       retry: ["嘗試次數還沒到上限：從 active 移除，放進 delayed。score 是下次可以執行的時間。", "LREM q:active 1 42\nZADD q:delayed <now + backoff> 42\nDEL lock:42"],
       requeue: ["背景程序定期找出 score 已經到期的 job，搬回 wait。", "ZRANGEBYSCORE q:delayed 0 <now>\nZREM q:delayed 42\nLPUSH q:wait 42"],
-      dead: ["這已經是最後一次嘗試，又失敗了：移進 failed List，記下錯誤原因，等人來查。", "LREM q:active 1 42\nLPUSH q:failed 42\nHSET job:42 status failed last_error '...'\nDEL lock:42"],
+      dead: ["這已經是最後一次嘗試，又失敗了：移進 failed（BullMQ 用 ZSET，依時間排序），記下錯誤原因，等人來查。", "LREM q:active 1 42\nZADD q:failed <now> 42\nHSET job:42 status failed last_error '...'\nDEL lock:42"],
       crash: ["worker 當機，沒有人再呼叫 PEXPIRE。job 還留在 q:active，鎖的 TTL 繼續倒數。", "<span class=\"c\"># 沒有任何指令送出</span>\n<span class=\"c\"># lock:42 剩下的 TTL 繼續倒數</span>"],
       expire: ["30 秒後 lock:42 自動消失。stalled 檢查程序掃 active，發現這個 id 已經沒有鎖。", "LRANGE q:active 0 -1\nEXISTS lock:42   <span class=\"c\"># → 0，鎖不在了</span>"],
       reclaim: ["把 job 從 active 搬回 wait，下一個空閒的 worker 會接手。", "LREM q:active 1 42\nLPUSH q:wait 42"],
-      poison: ["同一個 job 已經讓 worker 當機三次。嘗試次數在每次取出時就加 1，現在到了上限，stalled 檢查程序不再放回 wait，改移進 failed。BullMQ 對應的設定是 maxStalledCount。", "HGET job:42 attempts   <span class=\"c\"># → 3，已達上限</span>\nLREM q:active 1 42\nLPUSH q:failed 42\nHSET job:42 status failed last_error 'stalled too many times'"]
+      poison: ["同一個 job 已經讓 worker 當機三次。嘗試次數在每次取出時就加 1，現在到了上限，stalled 檢查程序不再放回 wait，改移進 failed。實際的 BullMQ 用另一個計數器 stalledCounter 算被回收幾次，超過 maxStalledCount（預設 1，也就是第二次被回收就判失敗）就移進 failed；這裡為了跟另外兩種實作對齊，統一用 3 次示範。", "HGET job:42 attempts   <span class=\"c\"># → 3，已達上限</span>\nLREM q:active 1 42\nZADD q:failed <now> 42\nHSET job:42 status failed last_error 'stalled too many times'"]
     }
   },
   sqs: {
@@ -316,21 +319,21 @@ const BACKENDS = {
     notes: [
       "沒有「失敗」這個 API。不呼叫 <code>DeleteMessage</code>，訊息就會在 timeout 後重新出現。",
       "沒有內建 exponential backoff，要自己用 <code>ChangeMessageVisibility</code> 把等待時間拉長。",
-      "延遲任務上限 15 分鐘，visibility timeout 上限 12 小時。",
+      "延遲任務上限 15 分鐘。visibility timeout 上限 12 小時，從第一次收到訊息起算，heartbeat 續期也不會重置這 12 小時。",
       "標準佇列可能重複投遞、不保證順序，worker 一定要冪等。"
     ],
     steps: {
       enqueue: ["送出訊息。DelaySeconds 可以讓它延後 0 到 900 秒才變成可見。", "aws sqs send-message \\\n  --queue-url $Q \\\n  --message-body '{\"videoId\":7}'"],
-      take: ["ReceiveMessage 取回訊息，SQS 同時把它設成不可見，並回傳 ReceiptHandle 給之後的呼叫使用。wait-time-seconds 讓呼叫最多等 20 秒，減少空輪詢。", "aws sqs receive-message \\\n  --queue-url $Q \\\n  --wait-time-seconds 20 \\\n  --visibility-timeout 60"],
+      take: ["ReceiveMessage 取回訊息，SQS 同時把它設成不可見、把接收次數（ApproximateReceiveCount）加 1，並回傳 ReceiptHandle 給之後的呼叫使用。wait-time-seconds 讓呼叫最多等 20 秒，減少空輪詢。", "aws sqs receive-message \\\n  --queue-url $Q \\\n  --wait-time-seconds 20 \\\n  --visibility-timeout 60"],
       heartbeat: ["定期把不可見時間延長，避免執行到一半被別的 worker 拿走。", "aws sqs change-message-visibility \\\n  --queue-url $Q \\\n  --receipt-handle $RH \\\n  --visibility-timeout 60"],
       ack: ["刪除訊息就是 ack。SQS 沒有另外的「完成」API。", "aws sqs delete-message \\\n  --queue-url $Q \\\n  --receipt-handle $RH"],
       retry: ["不刪除訊息，把不可見時間改成想等的秒數，當作 backoff。", "aws sqs change-message-visibility \\\n  --queue-url $Q \\\n  --receipt-handle $RH \\\n  --visibility-timeout 120"],
-      requeue: ["不可見時間到了，訊息自動變回可見，接收次數加 1。不需要寫任何程式。", "<span class=\"c\"># 不需要任何指令</span>\n<span class=\"c\"># ApproximateReceiveCount: 1 → 2</span>"],
-      dead: ["接收次數超過 redrive policy 設定的 maxReceiveCount，SQS 自動把訊息搬到 DLQ。DLQ 本身就是另一個 SQS queue。", "<span class=\"c\"># 建立 queue 時設定的 RedrivePolicy</span>\n{\n  \"deadLetterTargetArn\": \"arn:aws:sqs:...:jobs-dlq\",\n  \"maxReceiveCount\": \"3\"\n}"],
+      requeue: ["不可見時間到了，訊息自動變回可見。不需要寫任何程式。接收次數不會在這時候變，要等下一次被 receive 才加 1。", "<span class=\"c\"># 不需要任何指令</span>\n<span class=\"c\"># 訊息重新可見，ApproximateReceiveCount 不變</span>"],
+      dead: ["maxReceiveCount 是「最多可以被接收幾次」。第 3 次失敗後，訊息還會再可見一次；下一次 receive 讓接收次數超過上限時，SQS 才把它搬到 DLQ。搬的是 SQS，不是 worker，圖上的箭頭是簡化。DLQ 本身就是另一個 SQS queue。", "<span class=\"c\"># 建立 queue 時設定的 RedrivePolicy</span>\n{\n  \"deadLetterTargetArn\": \"arn:aws:sqs:...:jobs-dlq\",\n  \"maxReceiveCount\": \"3\"\n}"],
       crash: ["worker 當機，不會再延長不可見時間，也不會刪除訊息。", "<span class=\"c\"># 沒有任何指令送出</span>"],
       expire: ["visibility timeout 到期由 SQS 自己發現，你不需要寫回收程序。", "<span class=\"c\"># SQS 內部計時，這一格你不用寫</span>"],
-      reclaim: ["訊息回到可見狀態，下一次 ReceiveMessage 就會被別的 worker 拿到。", "<span class=\"c\"># ApproximateReceiveCount: 1 → 2</span>"],
-      poison: ["接收次數在每次 ReceiveMessage 時就加 1，不管 worker 有沒有跑完。所以 worker 當機也算一次，超過 maxReceiveCount 時 SQS 直接把訊息搬到 DLQ。", "<span class=\"c\"># ApproximateReceiveCount 超過 maxReceiveCount (3)</span>\n<span class=\"c\"># SQS 自動搬到 jobs-dlq，你不用寫</span>"]
+      reclaim: ["訊息回到可見狀態，下一次 ReceiveMessage 就會被別的 worker 拿到，到時接收次數才加 1。", "<span class=\"c\"># 訊息重新可見，等下一次 receive</span>"],
+      poison: ["接收次數在每次 ReceiveMessage 時就加 1，不管 worker 有沒有跑完，所以 worker 當機也算一次。訊息再次可見、下一次 receive 讓次數超過 maxReceiveCount 時，SQS 把它搬到 DLQ。", "<span class=\"c\"># 下一次 receive：ApproximateReceiveCount 3 → 4</span>\n<span class=\"c\"># 超過 maxReceiveCount (3)，SQS 自動搬到 jobs-dlq</span>"]
     }
   },
   postgres: {
@@ -347,9 +350,9 @@ const BACKENDS = {
       take: ["SKIP LOCKED 讓每個 worker 跳過別人正在鎖的列，同時把狀態改成 running、寫入鎖的期限。", "UPDATE jobs SET status = 'running',\n  locked_by = 'worker-A',\n  locked_until = now() + interval '2 min',\n  attempts = attempts + 1\nWHERE id = (\n  SELECT id FROM jobs\n  WHERE status = 'pending' AND run_at <= now()\n  ORDER BY run_at\n  FOR UPDATE SKIP LOCKED\n  LIMIT 1\n) RETURNING *;"],
       heartbeat: ["每分鐘把鎖的期限往後延。locked_by 條件確保只有持有鎖的 worker 能延長。", "UPDATE jobs\nSET locked_until = now() + interval '2 min'\nWHERE id = 42 AND locked_by = 'worker-A';"],
       ack: ["標成 done。如果這列已經被回收給別人，locked_by 條件會讓這行更新 0 列。", "UPDATE jobs SET status = 'done', locked_by = NULL\nWHERE id = 42 AND locked_by = 'worker-A';"],
-      retry: ["還能重試：改回 pending，把 run_at 設到未來。不用搬到別的地方。", "UPDATE jobs SET status = 'pending',\n  run_at = now() + interval '30 seconds',\n  last_error = '...', locked_by = NULL\nWHERE id = 42;"],
+      retry: ["還能重試：改回 pending，把 run_at 設到未來。不用搬到別的地方。", "UPDATE jobs SET status = 'pending',\n  run_at = now() + interval '30 seconds',\n  last_error = '...', locked_by = NULL\nWHERE id = 42 AND locked_by = 'worker-A';"],
       requeue: ["不需要搬動。run_at 一到，取 job 的查詢條件就會成立。", "<span class=\"c\">-- 沒有任何指令</span>\n<span class=\"c\">-- WHERE status = 'pending' AND run_at <= now()</span>\n<span class=\"c\">-- 時間到了，這個條件就選得到它</span>"],
-      dead: ["這已經是最後一次嘗試：改成 dead。DLQ 在這裡只是一個狀態值。", "UPDATE jobs SET status = 'dead',\n  last_error = '...', locked_by = NULL\nWHERE id = 42;"],
+      dead: ["這已經是最後一次嘗試：改成 dead。DLQ 在這裡只是一個狀態值。", "UPDATE jobs SET status = 'dead',\n  last_error = '...', locked_by = NULL\nWHERE id = 42 AND locked_by = 'worker-A';"],
       crash: ["worker 當機，不會再更新 locked_until。這一列停在 running。", "<span class=\"c\">-- 沒有任何指令送出</span>"],
       expire: ["回收程序定期查詢鎖期限已經過了、卻還是 running 的列。", "SELECT id FROM jobs\nWHERE status = 'running'\n  AND locked_until < now();"],
       reclaim: ["把它們改回 pending，下一個 worker 的 SKIP LOCKED 查詢就會拿到。", "UPDATE jobs SET status = 'pending', locked_by = NULL\nWHERE status = 'running'\n  AND locked_until < now();"],
@@ -459,7 +462,7 @@ function render() {
   $("d-text").textContent = text;
   const attLabel = state.backend === "sqs" ? "接收次數" : "嘗試次數";
   $("d-attempts").innerHTML = `${attLabel}：<strong>${takes}</strong> / ${MAX_ATTEMPTS}` + (takes >= MAX_ATTEMPTS ? ` <span class="max">已達上限</span>` : "");
-  $("d-code").innerHTML = code.replace(/&/g, "&amp;").replace(/<(?!\/?span)/g, "&lt;");
+  $("d-code").innerHTML = code.replaceAll("worker-A", workerName).replace(/&/g, "&amp;").replace(/<(?!\/?span)/g, "&lt;");
   $("prev").disabled = state.step === 0;
   $("next").disabled = state.step === sc.steps.length - 1;
   $("notes").innerHTML = B.notes.map((n) => `<li>${n}</li>`).join("");

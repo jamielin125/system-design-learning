@@ -157,7 +157,7 @@ const hour = startOfHour(new Date())
 
 <span class="c">// 對：每個 job 帶著自己原本的排程時間</span>
 const hour = job.data.scheduledAt  <span class="c">// 02:00、03:00 …</span></pre>
-        <p style="margin-top:8px;color:var(--muted);font-size:.88rem">k8s CronJob 的預設行為是「只補最近一次」，而且要在 <code>startingDeadlineSeconds</code> 之內才補。</p>
+        <p style="margin-top:8px;color:var(--muted);font-size:.88rem">k8s CronJob 只會補最近錯過的那一次，更早的不補。<code>startingDeadlineSeconds</code> 預設沒有期限；有設的話，超過期限就連最近那次也不補。</p>
       </div>
     </div>
   </section>
@@ -181,7 +181,7 @@ const hour = job.data.scheduledAt  <span class="c">// 02:00、03:00 …</span></
           <li><strong>Forbid</strong>：上一次還在跑就跳過這次。最常用，適合會改同一批資料的工作。</li>
           <li><strong>Replace</strong>：中止上一次，改跑新的。只有在「只在意最新一次的結果」時才用。</li>
         </ul>
-        <p style="margin-top:8px;color:var(--muted);font-size:.88rem">這三個名字直接取自 k8s CronJob 的 <code>concurrencyPolicy</code>。</p>
+        <p style="margin-top:8px;color:var(--muted);font-size:.88rem">這三個名字取自 k8s CronJob 的 <code>concurrencyPolicy</code>。模擬器的 Forbid 是「純跳過」；k8s 的 Forbid 在上一次結束後，還會依 <code>startingDeadlineSeconds</code> 判斷要不要補跑被擋掉的那次，而它預設沒有期限，所以實際上常常是上一次一結束就立刻補跑。要真的跳過，得設 <code>startingDeadlineSeconds</code>。</p>
       </div>
       <div class="card">
         <h3>自己實作 Forbid</h3>
@@ -189,7 +189,10 @@ const hour = job.data.scheduledAt  <span class="c">// 02:00、03:00 …</span></
 const ok = await redis.set('running:report', id, 'NX', 'EX', 3600)
 if (!ok) return  <span class="c">// 上一次還沒結束，跳過</span>
 try { await runReport() }
-finally { await redis.del('running:report') }</pre>
+finally {
+  <span class="c">// 實務上用 Lua：值還是 id 才刪，否則可能刪到別人的鎖</span>
+  await redis.del('running:report')
+}</pre>
         <p style="margin-top:8px;color:var(--muted);font-size:.88rem">EX 要比最長執行時間還長，而且程序當機時鎖要能自己過期。這跟 job queue 的鎖是同一套思路。</p>
       </div>
     </div>
@@ -200,7 +203,7 @@ finally { await redis.del('running:report') }</pre>
     <div class="card">
       <h2 style="margin-bottom:10px">排程器只負責「到時間就放一個 job」</h2>
       <div class="flow">
-        <span class="box">排程器</span><span class="arr">→ 放入 job（jobId = 名稱:排程時間）→</span>
+        <span class="box">排程器</span><span class="arr">→ 放入 job（jobId = 名稱＋排程時間）→</span>
         <span class="box hl">佇列</span><span class="arr">→</span><span class="box">Worker</span>
       </div>
       <p style="margin-top:10px">排程器不要自己執行工作。它只在時間到的時候放一個 job 進佇列，重試、DLQ、heartbeat、當機回收都沿用佇列已經有的機制。排程器本身變得很輕，就算重複觸發，也能靠 jobId 去重擋下來。</p>
@@ -238,7 +241,7 @@ finally { await redis.del('running:report') }</pre>
         <table style="min-width:560px">
           <thead><tr><th>層</th><th>key</th><th>保證什麼</th><th>什麼時候需要</th></tr></thead>
           <tbody>
-            <tr><td>唯一鍵去重</td><td><code>report:02:00</code></td><td>每個排程時間只有一個 job</td><td>觸發點不只一個時（幾乎都需要，當作最後一道保險）</td></tr>
+            <tr><td>唯一鍵去重</td><td><code>report-&lt;排程時間&gt;</code></td><td>每個排程時間只有一個 job</td><td>觸發點不只一個時（幾乎都需要，當作最後一道保險）</td></tr>
             <tr><td>佇列的鎖</td><td><code>lock:{jobId}</code></td><td>同一個 job 只有一個 worker 在處理</td><td>佇列內建，不用自己做</td></tr>
             <tr><td>執行鎖</td><td><code>running:report</code></td><td>同一個排程的不同次執行不會同時跑</td><td>執行時間可能超過間隔，而且同時跑會互相干擾</td></tr>
           </tbody>
@@ -250,7 +253,7 @@ finally { await redis.del('running:report') }</pre>
       <div class="card">
         <h3>時區與夏令時間</h3>
         <p>cron 預設用伺服器時區，通常是 UTC。「每天台灣時間 09:00」要嘛寫成 UTC 01:00，要嘛用排程器的時區設定（k8s CronJob 的 <code>spec.timeZone</code>、BullMQ 的 <code>tz</code>）。</p>
-        <p>有夏令時間的地區：春天時鐘往前撥，02:30 那天不存在，排程不會跑；秋天往回撥，01:30 出現兩次，可能跑兩次。去重鍵用 UTC 時間就不會重複。</p>
+        <p>有夏令時間的地區：春天時鐘往前撥，02:30 那天不存在；秋天往回撥，01:30 出現兩次。這時排程會跳過、補跑還是跑兩次，依實作而定（Linux cron 會在往前撥時立刻補跑、往回撥時避免重跑，其他排程器不一定）。最省事的做法是排程本身用 UTC 寫，就碰不到夏令時間。</p>
       </div>
       <div class="card">
         <h3>整點尖峰</h3>
@@ -308,14 +311,14 @@ const DUP = {
   dedupe: {
     name: "唯一鍵去重", title: "大家都放，佇列只收第一個",
     text: "三台都照樣放 job，但 jobId 固定是「名稱 + 排程時間」。佇列看到相同的 jobId 就忽略，結果只有一個 job。",
-    code: "<span class=\"c\">// BullMQ：相同 jobId 的 add 會被忽略</span>\nawait queue.add('report', { scheduledAt },\n  { jobId: `report:${scheduledAt}` })\n\n<span class=\"c\">-- Postgres：用唯一索引擋</span>\nINSERT INTO jobs (dedupe_key, payload)\nVALUES ('report:2026-12-16T02:00', '{}')\nON CONFLICT (dedupe_key) DO NOTHING;",
-    note: "BullMQ 只在原本的 job 還存在時才擋得住。設了完成後立刻刪除（removeOnComplete），晚到的機器就會再放一次。"
+    code: "<span class=\"c\">// BullMQ：相同 jobId 的 add 會被忽略</span>\n<span class=\"c\">// 自訂 jobId 不能含「:」，用 epoch 毫秒</span>\nawait queue.add('report', { scheduledAt },\n  { jobId: `report-${scheduledAt.getTime()}` })\n\n<span class=\"c\">-- Postgres：用唯一索引擋</span>\nINSERT INTO jobs (dedupe_key, payload)\nVALUES ('report:2026-12-16T02:00', '{}')\nON CONFLICT (dedupe_key) DO NOTHING;",
+    note: "BullMQ 只在原本的 job 還存在時才擋得住。設了完成後立刻刪除（removeOnComplete），晚到的機器就會再放一次。另外 BullMQ 的自訂 jobId 不能含冒號，而 ISO 時間字串裡就有冒號。"
   },
   leader: {
     name: "Leader election", title: "選一台當 leader，只有它觸發",
     text: "三台搶一份有期限的租約，搶到的當 leader，定期續約。只有 leader 會觸發排程，其他台待命。",
-    code: "<span class=\"c\"># 每台定期嘗試搶租約</span>\nSET scheduler:leader <instanceId> NX EX 30\n<span class=\"c\"># leader 每 10 秒續約</span>\nEXPIRE scheduler:leader 30",
-    note: "leader 當機到租約過期之間的排程會被漏掉。打開「機器 A 當機」就看得到 02:03 那一格是 0。所以通常要搭配下一個分頁的補跑策略。"
+    code: "<span class=\"c\"># 每台定期嘗試搶租約</span>\nSET scheduler:leader <instanceId> NX EX 30\n<span class=\"c\"># leader 每 10 秒續約；用 Lua 確認值還是自己才續，</span>\n<span class=\"c\"># 否則醒來的舊 leader 會幫新 leader 續約</span>\nEXPIRE scheduler:leader 30",
+    note: "leader 當機到租約過期之間觸發的排程可能被漏掉。模擬器假設 A 剛好在 02:03 前當機，所以那一格是 0。通常要搭配下一個分頁的補跑策略。"
   },
   cronjob: {
     name: "單點觸發（k8s CronJob）", title: "應用程式不負責排程",

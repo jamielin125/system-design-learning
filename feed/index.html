@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Feed 動態牆</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: 同 job-queue／scheduling 的版型。開頭是這題的重點，其後依答題順序展開；模擬器放在「推、拉、混合」那一段 */
+:root {
+  --bg: #f4f6f9; --surface: #ffffff; --fg: #18202b; --muted: #5b6575; --line: #c6cdd8;
+  --accent: #2952cc; --accent-soft: #e3e9fb; --on-accent: #ffffff;
+  --ok: #1f7a4d; --ok-soft: #e2f3e9; --warn: #9a5806; --warn-soft: #fbefd9; --err: #b42318; --err-soft: #fbe4e2;
+  --code-bg: #eef1f5;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #10141b; --surface: #171d26; --fg: #e5e9f0; --muted: #98a2b3; --line: #344052;
+  --accent: #86a2ff; --accent-soft: #1e2948; --on-accent: #0c1222;
+  --ok: #62c493; --ok-soft: #173326; --warn: #f0b35a; --warn-soft: #382910; --err: #f2867c; --err-soft: #3b1a18;
+  --code-bg: #0c1016; color-scheme: dark;
+} }
+:root[data-theme="dark"] {
+  --bg: #10141b; --surface: #171d26; --fg: #e5e9f0; --muted: #98a2b3; --line: #344052;
+  --accent: #86a2ff; --accent-soft: #1e2948; --on-accent: #0c1222;
+  --ok: #62c493; --ok-soft: #173326; --warn: #f0b35a; --warn-soft: #382910; --err: #f2867c; --err-soft: #3b1a18;
+  --code-bg: #0c1016; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.65; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-block: 28px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 22px; }
+header h1 { font-size: 1.7rem; line-height: 1.3; margin: 0 0 6px; text-wrap: balance; }
+header p { margin: 0; color: var(--muted); max-width: 68ch; }
+h2 { text-wrap: balance; }
+a { color: var(--accent); }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.toc { display: flex; flex-wrap: wrap; gap: 6px; }
+.toc a { font-size: .85rem; text-decoration: none; border: 1px solid var(--line); background: var(--surface); color: var(--fg); padding: 3px 11px; border-radius: 999px; }
+.toc a:hover { border-color: var(--accent); color: var(--accent); }
+.toc a .n { font-family: var(--font-mono); color: var(--muted); margin-right: 4px; }
+
+/* 這題的重點 */
+.key { background: var(--surface); border: 2px solid var(--accent); border-radius: 12px; padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
+.key h2 { margin: 0; font-size: 1.3rem; }
+.thesis { font-size: 1.05rem; font-weight: 500; max-width: 72ch; margin: 0; }
+.order { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.order li a { display: flex; flex-direction: column; gap: 2px; height: 100%; text-decoration: none; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.order li a:hover { border-color: var(--accent); }
+.order .n { font-family: var(--font-mono); font-size: .75rem; color: var(--accent); font-weight: 600; }
+.order b { font-size: .92rem; }
+.order span:last-child { font-size: .78rem; color: var(--muted); }
+
+.q { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; display: flex; flex-direction: column; gap: 12px; min-width: 0; scroll-margin-top: 16px; }
+.q > h2 { margin: 0; font-size: 1.25rem; line-height: 1.4; }
+.q > h2 .step { display: block; font-family: var(--font-mono); font-size: .75rem; font-weight: 600; color: var(--accent); letter-spacing: .04em; margin-bottom: 2px; }
+.q p, .q ul, .q ol { margin: 0; max-width: 72ch; }
+.q ul, .q ol { padding-left: 1.3em; display: flex; flex-direction: column; gap: 4px; }
+.q h3 { margin: 8px 0 0; font-size: 1rem; }
+.one { border-left: 3px solid var(--accent); padding: 4px 0 4px 12px; font-weight: 500; max-width: 72ch; }
+.asked { font-size: .85rem; color: var(--muted); background: var(--bg); border: 1px dashed var(--line); border-radius: 8px; padding: 8px 12px; max-width: 72ch; }
+.asked b { color: var(--fg); }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+table.t { border-collapse: collapse; width: 100%; min-width: 560px; font-size: .88rem; }
+table.t th, table.t td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.t th { color: var(--muted); font-weight: 500; font-size: .8rem; letter-spacing: .04em; background: var(--bg); }
+table.t tbody tr:last-child td { border-bottom: 0; }
+table.t td:first-child { font-weight: 700; }
+.widget { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; background: var(--bg); min-width: 0; }
+.widget > .role { font-size: .78rem; letter-spacing: .06em; color: var(--accent); font-weight: 700; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.col h4 { margin: 0; font-size: .9rem; }
+.req { font-family: var(--font-mono); font-size: .78rem; color: var(--muted); word-break: break-all; }
+.inl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.inl input { font: inherit; font-family: var(--font-mono); font-size: .85rem; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); width: 9em; }
+.inl label { font-size: .85rem; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.src { font-size: .8rem; color: var(--muted); }
+.stat { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.stat div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.stat span { display: block; font-size: .75rem; color: var(--muted); }
+.stat strong { font-family: var(--font-mono); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.flow .col { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.flow ol { font-size: .9rem; }
+
+/* 模擬器 */
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); }
+.tab { font: inherit; font-weight: 500; background: none; border: 0; color: var(--muted); padding: 10px 14px; border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+.tab:hover { color: var(--fg); }
+.tab[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.controls .lbl { color: var(--muted); font-size: .85rem; letter-spacing: .04em; margin-right: 4px; }
+.chip { font: inherit; font-size: .9rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.chip:hover { border-color: var(--accent); }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.knobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px 18px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+.knobs label { display: flex; flex-direction: column; gap: 2px; font-size: .85rem; color: var(--muted); }
+.knobs output { font-family: var(--font-mono); color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+.main { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 900px) { .main { grid-template-columns: minmax(0, 1fr); } }
+.stage { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.band { display: flex; flex-direction: column; gap: 6px; }
+.band > .role { font-size: .78rem; letter-spacing: .06em; color: var(--muted); }
+.row { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.box { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; transition: border-color .2s, background .2s, opacity .2s; display: flex; flex-direction: column; gap: 6px; }
+.box h4 { margin: 0; font-size: .85rem; font-family: var(--font-mono); font-weight: 600; }
+.box .sub { font-size: .75rem; color: var(--muted); }
+.stage.stepping .box:not(.on) { opacity: .55; }
+.box.on { border-color: var(--accent); background: var(--accent-soft); border-width: 2px; padding: 9px 11px; }
+.box.off { border-style: dashed; }
+.ids { display: flex; flex-wrap: wrap; gap: 4px; }
+.id { font-family: var(--font-mono); font-size: .78rem; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); }
+.id.fresh { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+.id.stale { text-decoration: line-through; color: var(--err); border-color: var(--err); background: var(--err-soft); }
+.empty { font-size: .8rem; color: var(--muted); }
+.dbt { width: 100%; border-collapse: collapse; font-size: .78rem; }
+.dbt td { padding: 2px 6px 2px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.dbt tr:last-child td { border-bottom: 0; }
+.dbt td:first-child { font-family: var(--font-mono); white-space: nowrap; }
+.dbt tr.fresh td { color: var(--ok); font-weight: 600; }
+.dbt tr.gone td { color: var(--err); text-decoration: line-through; }
+.graph div { font-size: .8rem; }
+.graph s { color: var(--err); }
+.screen { display: flex; flex-direction: column; gap: 6px; }
+.post { display: flex; gap: 10px; align-items: baseline; font-size: .85rem; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.post .who { font-weight: 700; min-width: 3.4em; }
+.post .pid { font-family: var(--font-mono); font-size: .75rem; color: var(--muted); margin-left: auto; }
+.post.dup { border-color: var(--err); background: var(--err-soft); }
+.post.dup .pid { color: var(--err); font-weight: 700; }
+.post.pg2 { border-style: dashed; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: .78rem; color: var(--muted); }
+.panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.steps { list-style: none; margin: 0; padding: 0 !important; display: flex; flex-direction: column; gap: 2px; }
+.steps button { font: inherit; width: 100%; text-align: left; background: none; border: 0; color: var(--muted); padding: 6px 10px; border-radius: 6px; cursor: pointer; display: flex; gap: 10px; align-items: baseline; }
+.steps button:hover { background: var(--bg); color: var(--fg); }
+.steps button .num { font-family: var(--font-mono); font-size: .8rem; min-width: 1.4em; }
+.steps button[aria-current="step"] { background: var(--bg); color: var(--fg); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+.detail { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.detail h3 { margin: 0; font-size: 1.05rem; }
+.detail p { margin: 0; }
+.nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.btn { font: inherit; font-size: .9rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg); padding: 6px 14px; border-radius: 6px; cursor: pointer; }
+.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn:disabled { opacity: .4; cursor: default; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.primary:hover:not(:disabled) { color: var(--on-accent); opacity: .9; }
+.nav .hint { color: var(--muted); font-size: .8rem; margin-left: auto; }
+.meter { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.meter div { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.meter span { display: block; font-size: .75rem; color: var(--muted); letter-spacing: .04em; }
+.meter strong { font-family: var(--font-mono); font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.meter .hot strong { color: var(--err); }
+.terms { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px 18px; margin: 0; padding: 12px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; font-size: .9rem; }
+.terms div { display: flex; flex-direction: column; }
+.terms dt { font-weight: 700; }
+.terms dd { margin: 0; color: var(--muted); }
+figure.dg { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+figure.dg svg { width: 100%; height: auto; max-width: 760px; color: var(--fg); }
+figure.dg figcaption { font-size: .85rem; color: var(--muted); max-width: 72ch; }
+.dg .box2 { fill: var(--surface); stroke: currentColor; stroke-opacity: .55; }
+.dg .hl { stroke: var(--accent); stroke-opacity: 1; stroke-width: 2px; }
+.dg .acs { stroke: var(--accent); }
+.dg .acf { fill: var(--accent); }
+.dg .dot { fill: currentColor; }
+.dg .mut { stroke: currentColor; stroke-opacity: .4; }
+.dg .halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.tryit { margin: 0; padding-left: 1.3em; font-size: .85rem; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+@media (prefers-reduced-motion: reduce) { .box { transition: none; } }
+</style>
+
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Feed 動態牆</h1>
+    <p>Instagram 首頁、X 的 Following、Facebook 動態牆都是這一題：使用者打開 App，系統要很快給他「他追蹤的人最近發的貼文」，照時間排好，還能一直往下滑。</p>
+  </header>
+
+  <!-- ───────── 這題的重點 ───────── -->
+  <section class="key" id="key">
+    <h2>這題的重點</h2>
+    <p class="thesis">打開 App 的人會盯著畫面等 feed，發文的人卻不會等粉絲收到。所以有人發文時，先在背景把這篇的 ID 放進每位粉絲的 feed（推），粉絲打開 App 時就能直接讀排好的清單。例外是名人：一篇文要放進幾百萬份 feed，最後一位粉絲要等很久。所以名人的貼文不推，改成粉絲打開 App 時才去名人那裡拿（拉）。整題就是在講這個取捨，其他設計都是為了讓它成立。</p>
+
+    <h3 style="margin:0;font-size:1rem" id="terms">先認識幾個詞</h3>
+    <dl class="terms">
+      <div><dt>fan-out</dt><dd>一份資料要送給很多接收者。在這題裡，就是一篇貼文要放進很多人的 feed。</dd></div>
+      <div><dt>推（fan-out on write）／拉（fan-out on read）</dt><dd>推是發文時就複製給每位粉絲；拉是讀取時才去每個追蹤對象那裡拿。</dd></div>
+      <div><dt>p99</dt><dd>100 次請求由快到慢排，第 99 個的耗時，也就是只有 1% 的請求比它慢。「p99 在 200ms 以內」表示 99% 的請求在 200ms 內完成。</dd></div>
+      <div><dt>最終一致</dt><dd>資料更新後不保證所有人馬上看到，但過一小段時間，大家會看到一樣的結果。</dd></div>
+      <div><dt>read-your-writes</dt><dd>自己剛寫進去的資料，自己下一次讀一定看得到。別人晚幾秒看到沒關係。</dd></div>
+      <div><dt>offset／cursor 分頁</dt><dd>offset 用「跳過前幾筆」指定下一頁，cursor 用「從哪一筆之後」指定下一頁。</dd></div>
+      <div><dt>分片（sharding）</dt><dd>資料太大，一台機器放不下，就依某個欄位切成幾份，放在不同機器上。</dd></div>
+      <div><dt>cache miss</dt><dd>去 cache 找資料沒找到，只好回頭查資料庫。</dd></div>
+    </dl>
+
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>面試要講到的五件事</th><th>一句話</th><th>為什麼</th></tr></thead>
+      <tbody>
+        <tr><td>混合式 fan-out</td><td>一般帳號發文時推進粉絲的 feed；名人不推，讀取時再拉</td><td>只推，名人一篇要寫很久；只拉，每次讀取都要問遍追蹤的人</td></tr>
+        <tr><td>feed 只存貼文 ID</td><td>每人一份「依時間排序的 ID 清單」，內容讀取時才補</td><td>省記憶體；刪文、改文、按讚數只改一份</td></tr>
+        <tr><td>讀取時過濾</td><td>補內容時丟掉已刪除、已取消追蹤、已封鎖的</td><td>不必回頭改幾百萬份 feed</td></tr>
+        <tr><td>cursor 分頁</td><td>用「最後一筆的 ID」指定下一頁，ID 本身依時間遞增</td><td>前面一直有新貼文插入，offset 會重複或漏掉</td></tr>
+        <tr><td>依使用者分片</td><td>feed cache 依 <code>user_id</code> 分到多台機器</td><td>一台放不下；讀一個人的 feed 只需要找一台</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 style="margin:0;font-size:1rem">答題順序</h3>
+    <ol class="order">
+      <li><a href="#req"><span class="n">1</span><b>需求與規模</b><span>算出讀寫各有多少</span></a></li>
+      <li><a href="#model"><span class="n">2</span><b>資料模型</b><span>三份資料各放哪</span></a></li>
+      <li><a href="#fanout"><span class="n">3</span><b>推、拉、混合</b><span>核心取捨，附模擬器</span></a></li>
+      <li><a href="#read"><span class="n">4</span><b>發文與讀取路徑</b><span>各走哪幾步、過濾、分頁</span></a></li>
+      <li><a href="#scale"><span class="n">5</span><b>擴展</b><span>分片、加機器、熱點</span></a></li>
+      <li><a href="#more"><span class="n">6</span><b>延伸追問</b><span>推薦排序、媒體、按讚數</span></a></li>
+    </ol>
+  </section>
+
+  <!-- ───────── 1 需求與規模 ───────── -->
+  <section class="q" id="req">
+    <h2><span class="step">1 · 需求與規模</span>先算出讀寫各有多少</h2>
+    <p class="one">後面的取捨建立在這幾個數字上，所以先把它們算出來，而不是直接畫架構。</p>
+    <div class="two">
+      <div class="col"><h4>功能需求</h4><ul><li>發文</li><li>追蹤、取消追蹤</li><li>讀 feed，往下滑載入更多</li></ul></div>
+      <div class="col"><h4>非功能需求</h4><ul>
+        <li><b>讀 feed 要快</b>：例如 p99 在 200ms 以內。</li>
+        <li><b>可以放寬</b>：朋友的貼文晚幾秒出現沒關係（最終一致）。</li>
+        <li><b>不能放寬</b>：自己剛發的文要馬上看到（read-your-writes）。</li>
+      </ul></div>
+    </div>
+    <div class="widget">
+      <div class="role">試算</div>
+      <div class="inl">
+        <label>每日活躍使用者 <input type="number" id="e-dau" value="300000000" min="1" step="1000000"></label>
+        <label>每人每天打開 <input type="number" id="e-open" value="10" min="0" step="1"></label>
+        <label>每人每天發文 <input type="number" id="e-post" value="0.5" min="0" step="0.1"></label>
+        <label>平均粉絲數 <input type="number" id="e-fan" value="200" min="0" step="10"></label>
+      </div>
+      <div class="stat" id="e-out"></div>
+      <p class="src">一天 86,400 秒。以下都是假設，實際要量：尖峰是平均的 3 倍；每次打開 App 算 1 次讀 feed，不含往下滑；每篇貼文的 fan-out 數等於平均粉絲數（實際上大帳號發文會把它拉高）；feed 每人留 800 筆、每筆約 64 bytes。記憶體只算資料本身，實際還要乘上資料結構的額外開銷與複本數，通常是 2～3 倍以上。</p>
+    </div>
+    <p>預設數字算出來，讀 feed 和發文大約是 20 : 1。但全部用推的話，每篇貼文要寫進 200 個 feed：每人每天發 0.5 篇 × 200 = 100 次 feed 寫入，而讀取只有 10 次，所以<b>寫入反而是讀取的 10 倍</b>。選推不是因為寫比較少，是因為兩邊的時間要求不同：讀取時使用者在等，要低延遲；fan-out 寫入在背景做，可以排隊、可以攤平尖峰。記憶體那一格算出約 15 TB，一台 cache 機器通常只有幾十到幾百 GB，所以第 5 步要把資料分到多台機器。</p>
+  </section>
+
+  <!-- ───────── 2 資料模型 ───────── -->
+  <section class="q" id="model">
+    <h2><span class="step">2 · 資料模型</span>三份資料，只有一份放完整內容</h2>
+    <p class="one">貼文內容只存一份；每個人的 feed 只是一串貼文 ID。這個分工是後面刪文、過濾、分頁都很簡單的原因。</p>
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>資料</th><th>內容</th><th>放哪裡</th><th>怎麼查</th></tr></thead>
+      <tbody>
+        <tr><td>Post DB</td><td>post_id、作者、內容、建立時間、是否刪除</td><td>資料庫，依 post_id 分片；前面加一層 cache</td><td>用 ID 批次查</td></tr>
+        <tr><td>追蹤關係</td><td>誰追蹤誰，兩個方向都要能查</td><td>資料庫，常用的部分放 cache</td><td>「A 的粉絲有誰」「A 追蹤了誰」</td></tr>
+        <tr><td>Feed cache</td><td>每人一份 post_id 清單，依時間排序，只留最近 800 筆</td><td>記憶體，例如 Redis 的 list 或 sorted set（Twitter 用 list）</td><td>拿最新 N 筆、拿某個位置之後的 N 筆</td></tr>
+      </tbody>
+    </table></div>
+    <h3>feed cache 放的是什麼</h3>
+    <p>每個活躍使用者一份「打開 App 會看到的貼文 ID 清單」。別人發文時就先排好，所以他一打開就有東西看。它不是瀏覽紀錄，而是預先排好的最近 800 篇貼文 ID，看過的也還在裡面。30 天沒登入的人不替他維護，他回來時用「拉」的方式重建一次，所以那一次打開會慢一點。</p>
+
+    <figure class="dg">
+      <svg viewBox="0 0 760 300" role="img" aria-label="整體架構：發文只寫一份貼文，再由背景 worker 推進粉絲的 feed cache；讀 feed 先拿自己 feed cache 裡的 ID，再回 Post DB 補內容、拉名人的貼文。">
+        <defs>
+          <marker id="g1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="acf"/></marker>
+          <marker id="g1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+        </defs>
+        <rect x="10" y="121" width="90" height="48" rx="8" class="box2"/><text x="55" y="150" text-anchor="middle" font-size="13" fill="currentColor">App</text>
+        <rect x="170" y="121" width="110" height="48" rx="8" class="box2"/><text x="225" y="150" text-anchor="middle" font-size="13" fill="currentColor">API 伺服器</text>
+        <rect x="380" y="16" width="160" height="52" rx="8" class="box2"/><text x="460" y="38" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Post DB</text><text x="460" y="57" text-anchor="middle" font-size="11" fill="currentColor" fill-opacity=".7">貼文本體＋cache</text>
+        <rect x="590" y="16" width="160" height="52" rx="8" class="box2"/><text x="670" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">追蹤關係</text>
+        <rect x="380" y="124" width="160" height="44" rx="8" class="box2"/><text x="460" y="150" text-anchor="middle" font-size="13" fill="currentColor">Fan-out queue</text>
+        <rect x="590" y="124" width="160" height="44" rx="8" class="box2"/><text x="670" y="150" text-anchor="middle" font-size="13" fill="currentColor">Fan-out worker</text>
+        <rect x="380" y="232" width="160" height="52" rx="8" class="box2 hl"/><text x="460" y="254" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Feed cache</text><text x="460" y="273" text-anchor="middle" font-size="11" fill="currentColor" fill-opacity=".7">每人一份 ID 清單</text>
+        <g fill="none" stroke-width="2" class="acs" marker-end="url(#g1a)">
+          <path d="M100,138 H167"/><path d="M260,121 V52 H377"/><path d="M280,146 H377"/><path d="M540,146 H587"/><path d="M670,124 V71"/><path d="M670,168 V258 H543"/>
+        </g>
+        <g fill="none" stroke-width="1.6" stroke="currentColor" stroke-dasharray="5 4" marker-end="url(#g1b)">
+          <path d="M100,160 H167"/><path d="M225,169 V258 H377"/><path d="M215,121 V32 H377"/>
+        </g>
+        <g font-size="12" text-anchor="middle">
+          <text x="134" y="131" class="acf">發文</text>
+          <text x="318" y="47" class="acf">寫貼文</text>
+          <text x="329" y="140" class="acf">丟任務</text>
+          <text x="564" y="140" font-size="11" class="acf">取任務</text>
+          <text x="676" y="101" text-anchor="start" class="acf">查粉絲</text>
+          <text x="606" y="251" class="acf">寫 post_id</text>
+          <text x="134" y="180" fill="currentColor">讀 feed</text>
+          <text x="300" y="251" fill="currentColor">讀自己的 ID</text>
+          <text x="296" y="26" fill="currentColor">補內容、拉名人貼文</text>
+        </g>
+      </svg>
+      <figcaption>整體架構。藍色實線是發文：只寫一份貼文到 Post DB，丟一個任務就回應，由背景 worker 查粉絲、把 post_id 推進每個人的 feed cache。灰色虛線是讀 feed：先拿自己 feed cache 裡的 ID，再回 Post DB 補內容、拉名人的貼文。</figcaption>
+    </figure>
+
+    <h3>為什麼 feed 只存 ID</h3>
+    <ul>
+      <li><b>省記憶體</b>：一篇熱門貼文出現在幾百萬個 feed 裡，內容只存一份。</li>
+      <li><b>內容會變</b>：按讚數、編輯、刪除只改 Post DB 那一筆，所有人讀到的都是最新的。</li>
+      <li><b>代價</b>：讀取時要多一步「用 ID 補內容」。這一步是批次查詢，而且熱門貼文都在 cache 裡，所以很便宜。</li>
+    </ul>
+    <h3>為什麼 ID 要依時間遞增</h3>
+    <p>post_id 用 Snowflake 這類 ID：把產生當下的時間戳放在數字的最前面幾位，所以晚產生的 ID 大致比較大。這樣 feed 的排序、分頁的 cursor 都可以直接用 ID，不必另外存時間。「大致」是因為同一毫秒內不同機器發的號，誰大誰小不保證，機器時鐘有偏差時也會差一點；feed 只需要大致依時間排，這樣夠用。</p>
+    <p>為什麼不用資料庫的自動遞增 ID？它只在一台資料庫裡有序。資料分到多台之後，要嘛各自發號會重複，要嘛全部找同一台發號，那一台就成為瓶頸。Snowflake 讓每台機器自己發號，又能大致依時間排序。</p>
+    <p><b>放進 Redis sorted set 時要注意</b>：sorted set 的每個元素帶一個分數（score），Redis 依分數自動排序。score 是浮點數，只能精確表示 2<sup>53</sup>（約 9×10<sup>15</sup>）以內的整數，而現在的 Snowflake ID 約 2×10<sup>18</sup>。直接拿 ID 當 score 會丟掉最低幾位：2×10<sup>18</sup> 附近浮點數的間距是 256，所以同一毫秒、同一台機器發出的貼文可能變成同一個 score，順序就不保證。做法是 score 放毫秒時間戳，member 放 post_id；同分時 Redis 依 member 的位元組字典序排序（所以 post_id 字串要等長），cursor 也要帶上 post_id，同分時用它決定從哪裡接著讀。</p>
+  </section>
+
+  <!-- ───────── 3 推拉混合 ───────── -->
+  <section class="q" id="fanout">
+    <h2><span class="step">3 · 推、拉、混合</span>這題的核心取捨</h2>
+    <p class="one">一般帳號發文時把貼文 ID 複製進每個粉絲的 feed（推）；名人發文時不複製，粉絲讀 feed 時再去名人那裡拿（拉），兩邊合併。</p>
+        <div class="tablewrap"><table class="t">
+      <thead><tr><th></th><th>推（fan-out on write）</th><th>拉（fan-out on read）</th><th>混合</th></tr></thead>
+      <tbody>
+        <tr><td>發一篇的成本</td><td>粉絲數次寫入</td><td>1 次寫入</td><td>一般人：粉絲數次；名人：1 次</td></tr>
+        <tr><td>讀一次的成本</td><td>2 次（拿 ID、補內容）</td><td>追蹤人數次查詢，再合併排序</td><td>2 次 + 追蹤的名人數次</td></tr>
+        <tr><td>新貼文多快被看到</td><td>fan-out 寫完才看得到；粉絲越多，最後一位越晚</td><td>立刻</td><td>一般帳號很快；名人立刻</td></tr>
+        <tr><td>會垮的場景</td><td>名人發文</td><td>每次打開 App</td><td>追蹤很多名人的人：讀取成本隨名人數線性增加</td></tr>
+      </tbody>
+    </table></div>
+    
+
+    <div class="widget" id="sim">
+      <div class="role">模擬器：同一件事在三種做法下怎麼發生</div>
+      <p class="src" style="margin:0">Alice、Carol、Dave 是讀 feed 的人；Bob 是粉絲很少的發文者；Star 是粉絲很多的名人。Alice 追蹤 Bob、Carol、Star，最下面的「Alice 看到的 feed」就是她的畫面。選一種做法和一個情境，按「下一步」逐步看。步驟說明下方的兩個數字是累計的讀寫次數，變紅表示這個量級在真實系統裡會成為瓶頸。畫面只畫出幾個人，次數依下面的滑桿計算。</p>
+      <ol class="tryit"><li>選「推」＋「名人發文」，看寫入次數。</li><li>切到「混合」，同一個情境再跑一次。</li><li>切到「拉」＋「讀 feed 並分頁」，看讀取次數。</li><li>把 Star 的粉絲數拉到 10,000 以下，看混合做法改成推。</li></ol>
+      <div class="tabs" role="tablist" id="modes"></div>
+      <div class="controls" id="scens"><span class="lbl">情境</span></div>
+      <div class="knobs">
+        <label for="k-f">Star 的粉絲數 <output id="o-f"></output><input type="range" id="k-f" min="2" max="6.7" step="0.1" value="5.7"></label>
+        <label for="k-k">Alice 追蹤的人數 <output id="o-k"></output><input type="range" id="k-k" min="3" max="2000" step="1" value="500"></label>
+        <label for="k-c">Star 以外，Alice 還追蹤幾個名人 <output id="o-c"></output><input type="range" id="k-c" min="0" max="30" step="1" value="2"></label>
+      </div>
+      <p class="src" style="margin:0">名人門檻設為 10,000 位粉絲，達到就算名人。把 Star 的粉絲數拉到門檻以下，混合做法就會把他當一般帳號推。</p>
+      <div class="main">
+        <div class="stage" id="stage"></div>
+        <div class="panel">
+          <ol class="steps" id="steps"></ol>
+          <div class="detail">
+            <h3 id="d-title"></h3>
+            <p id="d-text"></p>
+            <div class="nav">
+              <button class="btn" id="prev" type="button">上一步</button>
+              <button class="btn primary" id="next" type="button">下一步</button>
+              <span class="hint">也可以用左右方向鍵</span>
+            </div>
+          </div>
+          <div class="meter">
+            <div id="m-w"><span>寫入次數</span><strong id="m-wv">0</strong></div>
+            <div id="m-r"><span>讀取次數</span><strong id="m-rv">0</strong></div>
+          </div>
+        </div>
+      </div>
+      <div class="legend"><span><span class="id fresh">p107</span> 這一步新增</span><span><span class="id stale">p103</span> 還在 feed 裡，讀取時會被過濾</span></div>
+    </div>
+
+    <h3>面試時要補充的四個調整</h3>
+    <ul>
+      <li><b>門檻怎麼定</b>：依粉絲數切，是因為單篇 fan-out 的時間跟粉絲數成正比：粉絲越多，最後一位粉絲越晚看到，寫入尖峰也越高。門檻就是「一篇能在可接受的時間內推完」的粉絲數。說出這個判準比說出一個數字重要。</li>
+      <li><b>不活躍的人不推</b>：30 天沒登入的人不寫進他的 feed，等他回來再從頭建一次。粉絲裡常有大量不活躍帳號，這一條省下很多寫入。</li>
+      <li><b>自己的貼文另外合併</b>：fan-out 是非同步的，剛發完文時自己的 feed 可能還沒寫進去。讀取時把自己最近的貼文一起合併，就滿足 read-your-writes。</li>
+      <li><b>帳號跨過門檻</b>：從推改成拉的那一刻，已經推出去的舊貼文和之後要拉的新貼文會重疊，讀取合併時要去重。門檻常設兩個值，例如超過 1 萬改拉、低於 8 千才改回推，避免粉絲數在門檻附近來回切換。</li>
+    </ul>
+    <figure class="dg">
+      <svg viewBox="0 0 760 250" role="img" aria-label="混合 fan-out 的判斷：粉絲數達到門檻就不推；沒達到時逐一看粉絲，30 天內登入過的才寫進他的 feed。">
+        <defs>
+          <marker id="g3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+        </defs>
+        <rect x="10" y="108" width="100" height="44" rx="8" class="box2"/><text x="60" y="134" text-anchor="middle" font-size="13" fill="currentColor">有人發文</text>
+        <polygon points="130,130 210,94 290,130 210,166" class="box2"/><text x="210" y="134" text-anchor="middle" font-size="12" fill="currentColor">粉絲數 ≥ 門檻？</text>
+        <rect x="320" y="18" width="170" height="44" rx="8" class="box2 hl"/><text x="405" y="44" text-anchor="middle" font-size="13" fill="currentColor">不推，只存在 Post DB</text>
+        <rect x="320" y="108" width="170" height="44" rx="8" class="box2"/><text x="405" y="134" text-anchor="middle" font-size="13" fill="currentColor">逐一看每位粉絲</text>
+        <polygon points="520,130 600,94 680,130 600,166" class="box2"/><text x="600" y="134" text-anchor="middle" font-size="12" fill="currentColor">30 天內登入過？</text>
+        <rect x="530" y="18" width="140" height="44" rx="8" class="box2"/><text x="600" y="44" text-anchor="middle" font-size="13" fill="currentColor">寫進他的 feed</text>
+        <rect x="520" y="198" width="160" height="44" rx="8" class="box2"/><text x="600" y="224" text-anchor="middle" font-size="13" fill="currentColor">略過，回來時再重建</text>
+        <g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#g3a)">
+          <path d="M110,130 H128"/><path d="M210,94 V40 H317"/><path d="M290,130 H317"/><path d="M490,130 H517"/><path d="M600,94 V65"/><path d="M600,166 V195"/>
+        </g>
+        <g font-size="12" fill="currentColor">
+          <text x="216" y="72">是，名人</text>
+          <text x="304" y="122" text-anchor="middle">否</text>
+          <text x="608" y="84">是</text>
+          <text x="608" y="186">否</text>
+        </g>
+      </svg>
+      <figcaption>每篇貼文推不推、推給誰，由兩個判斷決定。沒推的部分在讀取時補回來：讀者看到的 feed＝自己的 feed＋追蹤的名人最近的貼文＋自己剛發的貼文。</figcaption>
+    </figure>
+  </section>
+
+  <!-- ───────── 4 讀取路徑 ───────── -->
+  <section class="q" id="read">
+    <h2><span class="step">4 · 發文與讀取路徑</span>發文和讀 feed 各走哪幾步</h2>
+    <p class="one">讀取時使用者在等，所以讀取的成本不能隨追蹤人數變大。用推的話，一般帳號的貼文已經排進你的 feed，取前 20 筆的成本跟你追蹤 50 人或 5,000 人無關。唯一會變多的是名人：每追蹤一個名人，讀取時就多拉一次。</p>
+    <figure class="dg">
+      <svg viewBox="0 0 760 480" role="img" aria-label="時序圖：發文的 API 寫完 Post DB、丟出任務就回應，fan-out 在背景做；讀 feed 時拿自己的 ID、拉名人和自己的貼文、合併、補內容、過濾，再回傳。">
+        <defs>
+          <marker id="g2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="acf"/></marker>
+          <marker id="g2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+        </defs>
+        <g fill="none" stroke="currentColor" stroke-opacity=".35" stroke-dasharray="3 4">
+          <path d="M70,42 V476"/><path d="M220,42 V476"/><path d="M370,42 V476"/><path d="M520,42 V476"/><path d="M670,42 V476"/>
+          <path d="M8,248 H752"/>
+        </g>
+        <g font-size="13" text-anchor="middle" fill="currentColor">
+          <rect x="10" y="8" width="120" height="34" rx="8" class="box2"/><text x="70" y="30">發文者／讀者</text>
+          <rect x="160" y="8" width="120" height="34" rx="8" class="box2"/><text x="220" y="30">API</text>
+          <rect x="310" y="8" width="120" height="34" rx="8" class="box2"/><text x="370" y="30">Queue＋Worker</text>
+          <rect x="460" y="8" width="120" height="34" rx="8" class="box2"/><text x="520" y="30">Feed cache</text>
+          <rect x="610" y="8" width="120" height="34" rx="8" class="box2"/><text x="670" y="30">Post DB</text>
+        </g>
+        <text x="8" y="64" font-size="12" font-weight="700" class="acf">發文</text>
+        <text x="8" y="268" font-size="12" font-weight="700" fill="currentColor">讀 feed</text>
+        <g fill="none" stroke-width="1.8" class="acs" marker-end="url(#g2a)">
+          <path d="M70,84 H217"/><path d="M220,112 H667"/><path d="M220,140 H367"/><path d="M220,168 H73" stroke-dasharray="5 4"/><path d="M370,224 H517"/>
+        </g>
+        <g fill="none" stroke-width="1.6" stroke="currentColor" marker-end="url(#g2b)">
+          <path d="M70,288 H217"/><path d="M220,316 H517"/><path d="M220,344 H667"/><path d="M220,366 H252 V382 H223"/><path d="M220,404 H667"/><path d="M220,426 H252 V442 H223"/><path d="M220,466 H73" stroke-dasharray="5 4"/>
+        </g>
+        <g font-size="12" text-anchor="middle" class="halo">
+          <text x="145" y="78" class="acf halo">發文</text>
+          <text x="445" y="106" class="acf halo">寫入貼文</text>
+          <text x="295" y="134" class="acf halo">丟 fan-out 任務</text>
+          <text x="145" y="162" class="acf halo">回應，不等 fan-out</text>
+          <text x="378" y="200" text-anchor="start" class="acf halo">查粉絲；名人、不活躍的跳過</text>
+          <text x="445" y="218" class="acf halo">寫進粉絲的 feed</text>
+          <text x="145" y="282" fill="currentColor">打開 App</text>
+          <text x="370" y="310" fill="currentColor">① 拿自己的 post_id</text>
+          <text x="445" y="338" fill="currentColor">② 拉名人和自己最近的貼文</text>
+          <text x="258" y="378" text-anchor="start" fill="currentColor">③ 合併、排序、取前 20 筆</text>
+          <text x="445" y="398" fill="currentColor">④ 用 ID 批次補內容</text>
+          <text x="258" y="438" text-anchor="start" fill="currentColor">⑤ 過濾已刪除、取消追蹤、封鎖的</text>
+          <text x="145" y="460" fill="currentColor">⑥ 回傳貼文和 next_cursor</text>
+        </g>
+      </svg>
+      <figcaption>由上往下是時間。藍色是發文：API 寫完 Post DB、丟出任務就回應，fan-out 由背景 worker 做，並把每份 feed 修剪到 800 筆。灰色是讀 feed：名人和自己的貼文在讀取時才合併進來，再補內容、過濾。虛線箭頭是回應。</figcaption>
+    </figure>
+
+    <h3>過濾：刪文和取消追蹤都在讀取時處理</h3>
+    <p>刪文時只把 Post DB 那一筆標成已刪除，各個 feed 裡的 ID 不動。每個人讀取時，補內容那一步會發現它被刪了，於是丟掉，所以<b>所有人都看不到</b>。殘留的 ID 會被新貼文擠出 800 筆的上限，不需要特別清。</p>
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>情境</th><th>讀取時過濾</th><th>背景清理</th><th>理由</th></tr></thead>
+      <tbody>
+        <tr><td>刪文</td><td>必要</td><td>不需要</td><td>只改一份資料，殘留的 ID 自然會被擠出去</td></tr>
+        <tr><td>取消追蹤</td><td>必要</td><td>可選</td><td>使用者預期按下去就不見；背景清理只是讓 cache 乾淨</td></tr>
+        <tr><td>封鎖</td><td>必要</td><td>建議做</td><td>涉及安全，不能等</td></tr>
+      </tbody>
+    </table></div>
+    <p class="src">判準：顯示錯一下，使用者能不能接受。不能接受的，就要在讀取時過濾。要注意的是，丟掉幾篇之後這一頁會變短，實務上會多拿幾筆再過濾。</p>
+
+    <h3>分頁：用 cursor，不用 offset</h3>
+    <p>offset 說「跳過前 20 筆」，cursor 說「給我比這一筆更舊的」。feed 的最前面一直有新貼文插入，用 offset 往下滑會看到同一篇出現兩次；前面有 ID 從清單移除時（例如背景清理掉取消追蹤的貼文），則會漏掉一篇。</p>
+    <div class="widget">
+      <div class="role">動手試：左右兩邊讀同一份 feed，每頁 3 篇</div>
+      <div class="inl">
+        <button class="btn" id="c-new" type="button">有人發了新文</button>
+        <button class="btn" id="c-del" type="button">最新一篇從清單移除</button>
+        <button class="btn" id="c-reset" type="button">重來</button>
+      </div>
+      <div class="req" id="c-src"></div>
+      <div class="two">
+        <div class="col"><h4>offset 分頁</h4><div class="req" id="c-oreq"></div><div class="screen" id="c-olist"></div><button class="btn" id="c-onext" type="button">載入下一頁</button></div>
+        <div class="col"><h4>cursor 分頁</h4><div class="req" id="c-creq"></div><div class="screen" id="c-clist"></div><button class="btn" id="c-cnext" type="button">載入下一頁</button></div>
+      </div>
+      <ol class="tryit"><li>兩邊各按一次「載入下一頁」。</li><li>按「有人發了新文」。</li><li>兩邊再各按一次「載入下一頁」，offset 那邊會出現紅色的重複。</li><li>按「重來」，重複第 1 步，改按「最新一篇從清單移除」，再載入下一頁。對照上方伺服器的清單，看 offset 漏了哪一篇。</li></ol>
+    </div>
+    <p>實際例子：Bluesky 的 <code>getTimeline</code> 回傳一個不透明的 <code>cursor</code> 字串，前端不解析，原樣帶回；Mastodon 在 header 的 <code>Link</code> 裡給 <code>max_id</code>，也就是最後一筆的 ID。推薦排序的 feed 不能只靠時間當位置，cursor 常是一串編碼過的字串，前端原樣帶回去就好。</p>
+  </section>
+
+  <!-- ───────── 5 擴展 ───────── -->
+  <section class="q" id="scale">
+    <h2><span class="step">5 · 擴展</span>一台放不下之後</h2>
+    <p class="one">一台機器放不下、扛不住之後，要處理三件事：資料怎麼分到多台（分片）、加機器時怎麼少搬資料（consistent hashing）、某一筆特別多人讀時怎麼辦（熱點）。</p>
+
+    
+    
+
+    <h3>分片：資料分到多台</h3>
+    <p>3 億人的 feed cache 一台放不下，所以用 <code>hash(user_id) % 機器數</code> 算出每個人放哪一台。切的欄位要選「查詢時一定會帶」的那個：</p>
+    <ul>
+      <li>feed cache、追蹤關係依 <code>user_id</code> 切。讀一個人的 feed 只需要找一台。</li>
+      <li>Post DB 依 <code>post_id</code> 切。補內容時是用 ID 批次查。</li>
+    </ul>
+
+    <h3>加機器：為什麼不能直接改成 % 5</h3>
+    <p>假設原本 4 台，再加 1 台。同一筆資料用 <code>% 4</code> 和 <code>% 5</code> 算出的機器常常不一樣：</p>
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>hash 值</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th></tr></thead>
+      <tbody>
+        <tr><td>% 4（原本）</td><td>0</td><td>1</td><td>2</td><td>3</td><td>0</td><td>1</td><td>2</td><td>3</td><td>0</td><td>1</td><td>2</td><td>3</td><td>0</td><td>1</td><td>2</td><td>3</td><td>0</td><td>1</td><td>2</td><td>3</td></tr>
+        <tr><td>% 5（加機器後）</td><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td></tr>
+        <tr><td>要搬嗎</td><td>留</td><td>留</td><td>留</td><td>留</td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td><td><b>搬</b></td></tr>
+      </tbody>
+    </table></div>
+    <p>% 4 和 % 5 每 20 個 hash 值重複一輪，一輪裡只有 0～3 這 4 個兩邊算出同一台。所以只有 20% 留在原地，80% 要換機器。對 cache 來說，資料換了機器，就等於去新的那台查不到，這叫 cache miss。查不到時只能回頭問資料庫，於是 80% 的讀取同時打到資料庫，資料庫可能直接被打垮。</p>
+    <p><b>consistent hashing</b> 換一種分法。把 hash 值想成時鐘上的刻度 0～11，機器也放在時鐘上，每筆資料順時針找最近的那台：</p>
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>hash 落在</th><th>原本：A 在 3、B 在 7、C 在 11</th><th>在 9 加一台 D 之後</th></tr></thead>
+      <tbody>
+        <tr><td>0～3</td><td>A</td><td>A</td></tr>
+        <tr><td>4～7</td><td>B</td><td>B</td></tr>
+        <tr><td>8～9</td><td>C</td><td><b>D（只有這段換了）</b></td></tr>
+        <tr><td>10～11</td><td>C</td><td>C</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="dg">
+      <svg viewBox="0 0 760 310" role="img" aria-label="consistent hashing 環：在 9 加一台 D 之後，只有 8～9 這一段從 C 換到 D，其他範圍不動。"><circle cx="190" cy="150" r="100" fill="none" stroke="currentColor" stroke-opacity=".3" stroke-width="2"/><path d="M140,236.6 A100,100 0 0 1 140,63.4" fill="none" class="mut" stroke-width="8" stroke-linecap="round"/><circle cx="190" cy="50" r="3" fill="currentColor" fill-opacity=".5"/><text x="190" y="74" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">0</text><circle cx="240" cy="63.4" r="3" fill="currentColor" fill-opacity=".5"/><text x="230" y="84.7" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">1</text><circle cx="276.6" cy="100" r="3" fill="currentColor" fill-opacity=".5"/><text x="259.3" y="114" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">2</text><circle cx="290" cy="150" r="8" class="dot"/><text x="270" y="154" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">3</text><text x="314" y="155" text-anchor="start" font-size="14" font-weight="700" fill="currentColor">A</text><circle cx="276.6" cy="200" r="3" fill="currentColor" fill-opacity=".5"/><text x="259.3" y="194" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">4</text><circle cx="240" cy="236.6" r="3" fill="currentColor" fill-opacity=".5"/><text x="230" y="223.3" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">5</text><circle cx="190" cy="250" r="3" fill="currentColor" fill-opacity=".5"/><text x="190" y="234" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">6</text><circle cx="140" cy="236.6" r="8" class="dot"/><text x="150" y="223.3" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">7</text><text x="128" y="262.4" text-anchor="end" font-size="14" font-weight="700" fill="currentColor">B</text><circle cx="103.4" cy="200" r="3" fill="currentColor" fill-opacity=".5"/><text x="120.7" y="194" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">8</text><circle cx="90" cy="150" r="3" fill="currentColor" fill-opacity=".5"/><text x="110" y="154" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">9</text><circle cx="103.4" cy="100" r="3" fill="currentColor" fill-opacity=".5"/><text x="120.7" y="114" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">10</text><circle cx="140" cy="63.4" r="8" class="dot"/><text x="150" y="84.7" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">11</text><text x="128" y="47.6" text-anchor="end" font-size="14" font-weight="700" fill="currentColor">C</text><text x="190" y="155" text-anchor="middle" font-size="12" fill="currentColor">粗線：C 負責 8～11</text><text x="190" y="298" text-anchor="middle" font-size="13" fill="currentColor">原本：A、B、C 三台</text><circle cx="570" cy="150" r="100" fill="none" stroke="currentColor" stroke-opacity=".3" stroke-width="2"/><path d="M520,236.6 A100,100 0 0 1 470,150" fill="none" class="acs" stroke-width="8" stroke-linecap="round"/><path d="M470,150 A100,100 0 0 1 520,63.4" fill="none" class="mut" stroke-width="8" stroke-linecap="round"/><circle cx="570" cy="50" r="3" fill="currentColor" fill-opacity=".5"/><text x="570" y="74" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">0</text><circle cx="620" cy="63.4" r="3" fill="currentColor" fill-opacity=".5"/><text x="610" y="84.7" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">1</text><circle cx="656.6" cy="100" r="3" fill="currentColor" fill-opacity=".5"/><text x="639.3" y="114" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">2</text><circle cx="670" cy="150" r="8" class="dot"/><text x="650" y="154" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">3</text><text x="694" y="155" text-anchor="start" font-size="14" font-weight="700" fill="currentColor">A</text><circle cx="656.6" cy="200" r="3" fill="currentColor" fill-opacity=".5"/><text x="639.3" y="194" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">4</text><circle cx="620" cy="236.6" r="3" fill="currentColor" fill-opacity=".5"/><text x="610" y="223.3" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">5</text><circle cx="570" cy="250" r="3" fill="currentColor" fill-opacity=".5"/><text x="570" y="234" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">6</text><circle cx="520" cy="236.6" r="8" class="dot"/><text x="530" y="223.3" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">7</text><text x="508" y="262.4" text-anchor="end" font-size="14" font-weight="700" fill="currentColor">B</text><circle cx="483.4" cy="200" r="3" fill="currentColor" fill-opacity=".5"/><text x="500.7" y="194" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">8</text><circle cx="470" cy="150" r="8" class="acf"/><text x="490" y="154" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">9</text><text x="446" y="155" text-anchor="end" font-size="14" font-weight="700" class="acf">D（新）</text><circle cx="483.4" cy="100" r="3" fill="currentColor" fill-opacity=".5"/><text x="500.7" y="114" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">10</text><circle cx="520" cy="63.4" r="8" class="dot"/><text x="530" y="84.7" text-anchor="middle" font-size="12" fill-opacity=".7" fill="currentColor">11</text><text x="508" y="47.6" text-anchor="end" font-size="14" font-weight="700" fill="currentColor">C</text><text x="570" y="146" text-anchor="middle" font-size="12" class="acf">藍：D 接手 8～9</text><text x="570" y="164" text-anchor="middle" font-size="12" fill="currentColor">灰：C 只剩 10～11</text><text x="570" y="298" text-anchor="middle" font-size="13" fill="currentColor">在 9 加一台 D 之後</text></svg>
+      <figcaption>每個 hash 值順時針找最近的機器。加一台 D 之後，只有 8～9 從 C 換到 D，0～7 和 10～11 完全不動。</figcaption>
+    </figure>
+    <p>新機器只接手它和前一台之間那一段，其他資料完全不動。這個例子裡 D 只接手 8～9，是 12 格裡的 2 格（1/6），因為機器在時鐘上的位置不平均。實務上每台機器會在時鐘上放很多個點（虛擬節點，virtual node），每台分到的量就會接近平均；這時 N 台加到 N+1 台，大約只有 1/(N+1) 的資料要搬。</p>
+
+    <h3>熱點：一筆資料特別多人讀</h3>
+    <p>Post cache 依 <code>post_id</code> 分片，所以一篇貼文只存在一台機器上，例如 p108 在機器 3。名人的貼文會被幾百萬人同時讀，補內容時全部都要找機器 3。結果其他機器很閒，機器 3 先被打滿，這叫熱點。</p>
+    <p>這個熱點跟推或拉無關：全部用推，p108 一樣在幾百萬個 feed 裡，每個人補內容時一樣要讀它。混合做法還多一個熱點：每位粉絲讀取時都要拉 Star 的「最近貼文清單」，這份清單依 Star 的 <code>user_id</code> 落在某一台，同樣會被擠爆。下面兩種做法對這兩種熱點都適用：</p>
+    <ul>
+      <li><b>多複製幾份</b>：把 p108 存成 <code>post:108#0</code> 到 <code>post:108#9</code> 十份，因為 key 不同，通常會分散到不同機器上。讀的人隨機挑一份讀，一台的壓力大致分給十台。代價是按讚數、刪文要改十份，或接受十份之間短暫不一致。</li>
+      <li><b>服務自己再記一份</b>：處理讀 feed 請求的那些伺服器，各自在自己的記憶體裡留一份熱門貼文，保留幾秒。同一篇在幾秒內被要很多次時，直接從自己的記憶體回，不必再問機器 3。代價是按讚數這類數字會晚幾秒更新。</li>
+    </ul>
+    <p class="src">前端對照：第二種做法跟 TanStack Query 或 SWR 的快取一樣。同一份資料在幾秒內被很多元件要，只打一次 API，其餘從記憶體拿，資料可能稍微舊一點。</p>
+  </section>
+
+  <!-- ───────── 6 延伸 ───────── -->
+  <section class="q" id="more">
+    <h2><span class="step">6 · 延伸追問</span>時間夠的話再講</h2>
+    <p class="src">最後兩列（Redis 掛一台、fan-out 失敗重試）是「出錯時怎麼辦」的追問，筆記的〈出錯的時候怎麼辦？〉有完整的表。</p>
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>追問</th><th>回答方向</th></tr></thead>
+      <tbody>
+        <tr><td>推薦排序（For You）</td><td>分兩階段：先從追蹤對象、熱門內容、相似興趣撈出幾千篇候選（這一步叫召回），再用模型替候選排序。feed cache 仍是候選來源之一。</td></tr>
+        <tr><td>圖片和影片</td><td>放物件儲存（例如 S3）加 CDN，貼文只存 URL。</td></tr>
+        <tr><td>按讚數</td><td>寫入量大又不需要即時精確，先在 cache 累加，定期批次寫回資料庫。</td></tr>
+        <tr><td>新使用者第一次打開</td><td>他的 feed 是空的。從他追蹤的人那裡拉一次建立，或先顯示熱門內容。</td></tr>
+        <tr><td>新追蹤一個人</td><td>背景把那個人最近的貼文補進 feed，晚幾秒出現沒關係。</td></tr>
+        <tr><td>Redis 掛一台</td><td>每台 cache 有複本，主機掛了由複本接手。整段資料遺失時，那些人的 feed 退回用「拉」重建，並限制同時重建的數量，避免一起打垮資料庫。</td></tr>
+        <tr><td>fan-out 失敗重試</td><td>worker 重試時同一篇可能寫兩次，所以寫入要冪等（做兩次跟做一次結果一樣）：sorted set 用 post_id 當 member，天然不會重複；用 list 要先檢查。另外監控 queue 的堆積與 fan-out 延遲，例如 p99 在 5 秒內送到。</td></tr>
+      </tbody>
+    </table></div>
+    <h3>進階閱讀</h3>
+    <ul>
+      <li><a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>：書中用社群網站首頁時間軸當例子，講推和拉的取捨（第 1 版在第 1 章〈Describing Load〉）。</li>
+      <li><a href="https://www.infoq.com/presentations/Twitter-Timeline-Scalability/" target="_blank" rel="noopener">Timelines at Scale</a>（Raffi Krikorian，QCon San Francisco 2012）：Twitter 工程師講他們實際的 fan-out 架構。</li>
+    </ul>
+  </section>
+</div>
+
+<script>
+(() => {
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = (n) => Math.round(n).toLocaleString('en-US');
+
+/* ═════════ 規模試算 ═════════ */
+function est() {
+  const dau = +$('e-dau').value || 0, open = +$('e-open').value || 0, pst = +$('e-post').value || 0, fan = +$('e-fan').value || 0;
+  const rq = dau * open / 86400, wq = dau * pst / 86400, mem = dau * 800 * 64;
+  const items = [
+    ['讀 feed（平均）', `${fmt(rq)} 次/秒`], ['讀 feed（尖峰 ×3）', `${fmt(rq * 3)} 次/秒`], ['發文', `${fmt(wq)} 篇/秒`],
+    ['讀 feed：發文', wq ? `${fmt(rq / wq)} : 1` : '—'], ['fan-out 寫入（全推）', `${fmt(wq * fan)} 次/秒`],
+    ['feed cache 記憶體', mem >= 1e12 ? `${(mem / 1e12).toFixed(1)} TB` : `${(mem / 1e9).toFixed(1)} GB`],
+  ];
+  $('e-out').innerHTML = items.map(([k, v]) => `<div><span>${k}</span><strong>${v}</strong></div>`).join('');
+}
+['e-dau', 'e-open', 'e-post', 'e-fan'].forEach((id) => $(id).addEventListener('input', est));
+est();
+
+/* ═════════ 模擬器 ═════════ */
+const THRESH = 10000;
+const BASE_POSTS = [
+  [101, 'bob', '週末去爬山'], [102, 'star', '新歌今晚發佈'], [103, 'carol', '推薦一家拉麵'],
+  [104, 'dave', '第一次寫 Rust'], [105, 'star', '巡演日期公布'], [106, 'bob', '山上的照片'],
+];
+const FOLLOWS = { alice: ['bob', 'carol', 'star'], carol: ['bob', 'dave'], dave: ['bob', 'star'] };
+const FEED_USERS = ['alice', 'carol', 'dave'];
+const NAMES = { alice: 'Alice', bob: 'Bob', carol: 'Carol', dave: 'Dave', star: 'Star' };
+const MODES = [{ k: 'push', label: '推' }, { k: 'pull', label: '拉' }, { k: 'hybrid', label: '混合' }];
+const SCENS = [
+  { k: 'post', label: '一般帳號發文' }, { k: 'celeb', label: '名人發文' }, { k: 'read', label: '讀 feed 並分頁' },
+  { k: 'delete', label: '刪文' }, { k: 'unfollow', label: '取消追蹤' },
+];
+const P = { F: 500000, K: 500, C: 2 };
+const ui = { mode: 'push', scen: 'post', i: 0 };
+
+const fans = (author) => FEED_USERS.filter((u) => FOLLOWS[u].includes(author));
+const isCeleb = () => P.F >= THRESH;
+const pushes = (mode, author) => mode === 'push' || (mode === 'hybrid' && !(author === 'star' && isCeleb()));
+
+function init(mode) {
+  const s = {
+    mode, posts: BASE_POSTS.map(([id, a, t]) => ({ id, a, t, del: false })),
+    follows: JSON.parse(JSON.stringify(FOLLOWS)), feeds: null, others: [], queue: [],
+    screen: null, reads: 0, writes: 0, on: [], fresh: [], page2: null, dupId: null,
+  };
+  if (mode !== 'pull') {
+    s.feeds = {};
+    for (const u of FEED_USERS) s.feeds[u] = s.posts.filter((p) => FOLLOWS[u].includes(p.a) && pushes(mode, p.a)).map((p) => p.id).sort((x, y) => y - x);
+    s.others = pushes(mode, 'star') ? s.posts.filter((p) => p.a === 'star').map((p) => p.id).sort((x, y) => y - x) : [];
+  }
+  return s;
+}
+const post = (s, id) => s.posts.find((p) => p.id === id);
+function addPost(s, id, a, t) { s.posts.push({ id, a, t, del: false }); s.writes += 1; s.fresh.push(id); }
+function fanout(s, id, author) {
+  for (const u of fans(author)) { s.feeds[u].unshift(id); s.feeds[u].sort((x, y) => y - x); }
+  if (author === 'star') s.others.unshift(id);
+  s.fresh.push(id);
+}
+/* Alice 讀取時合併出的候選（過濾前），offset 分頁也用它 */
+function merged(s) {
+  let ids;
+  if (s.mode === 'pull') ids = s.posts.filter((p) => s.follows.alice.includes(p.a)).map((p) => p.id);
+  else {
+    ids = [...s.feeds.alice];
+    if (s.mode === 'hybrid' && isCeleb() && s.follows.alice.includes('star')) ids.push(...s.posts.filter((p) => p.a === 'star').map((p) => p.id));
+  }
+  return [...new Set(ids)].sort((x, y) => y - x);
+}
+const visible = (s) => merged(s).filter((id) => !post(s, id).del && s.follows.alice.includes(post(s, id).a));
+/* 混合做法要拉的名人數：Star 以外的 C 個，Star 達到門檻時再加 1 */
+const celebsPulled = () => P.C + (isCeleb() ? 1 : 0);
+const readCost = (mode) => (mode === 'push' ? 2 : mode === 'pull' ? P.K + 1 : 2 + celebsPulled());
+function readHow(mode) {
+  if (mode === 'push') return '從 Alice 的 feed 直接拿排好的 ID，再一次批次補內容。總共 2 次讀取，跟她追蹤多少人無關。';
+  if (mode === 'pull') return `沒有預先算好的 feed，要去 Alice 追蹤的 ${fmt(P.K)} 個人那裡各查一次，再合併排序、補內容。讀取次數跟追蹤人數成正比。`;
+  const n = celebsPulled();
+  return `從 Alice 的 feed 拿推進來的 ID，${n ? `再去她追蹤的 ${n} 個名人那裡各拉一次` : '她沒有追蹤任何名人，不用另外拉'}，合併後補內容。共 ${2 + n} 次讀取。${isCeleb() ? 'Star 的貼文是這一步拉進來的。' : ''}`;
+}
+function readStep(title, extra) {
+  return {
+    t: title,
+    d: () => readHow(ui.mode) + (extra || ''),
+    mut: (s) => { s.reads += readCost(s.mode); s.screen = visible(s).slice(0, 3); s.on = ['screen', 'db', ...(s.mode === 'pull' ? [] : ['feed-alice'])]; },
+  };
+}
+
+function buildSteps(mode, scen) {
+  const S = [{
+    t: '起始狀態',
+    d: () => (mode === 'pull' ? '拉的做法沒有 feed cache，中間那一排是空的。貼文只存在 Post DB。'
+      : mode === 'hybrid' && isCeleb() ? 'Star 的粉絲達到門檻，他的貼文 p102、p105 不在任何人的 feed 裡，讀取時才拉。'
+      : '每個人的 feed 已經放好他追蹤的人的貼文 ID，由新到舊。'),
+    mut: (s) => { s.on = []; },
+  }];
+
+  if (scen === 'post' || scen === 'celeb') {
+    const celeb = scen === 'celeb';
+    const id = celeb ? 108 : 107, author = celeb ? 'star' : 'bob', text = celeb ? '演唱會加場' : '下山吃了一碗麵';
+    const n = celeb ? P.F : 3;
+    S.push({ t: `${NAMES[author]} 發文：寫進 Post DB`, d: () => `貼文 p${id} 存進 Post DB。這一步三種做法都一樣，1 次寫入。`, mut: (s) => { addPost(s, id, author, text); s.on = ['db']; } });
+    if (mode === 'pull') {
+      S.push({ t: '發文結束', d: () => '拉的做法發文時不碰任何 feed，粉絲下次打開 App 才會拿到這篇。發文很便宜，成本搬到了讀取那一邊。', mut: (s) => { s.on = ['db']; } });
+    } else if (!pushes(mode, author)) {
+      S.push({ t: '粉絲數達到門檻，不推', d: () => `Star 有 ${fmt(P.F)} 位粉絲，達到 ${fmt(THRESH)} 的門檻，混合做法不 fan-out。貼文只在 Post DB，粉絲讀取時依作者查。省下 ${fmt(P.F)} 次寫入。`, mut: (s) => { s.on = ['db']; } });
+    } else {
+      S.push({ t: '丟一個 fan-out 任務進 queue', d: () => '發文的 API 不等 fan-out 做完，丟一個任務就回應使用者，fan-out 由背景 worker 處理。' + (mode === 'hybrid' ? (celeb ? ` Star 的粉絲數 ${fmt(P.F)} 低於門檻 ${fmt(THRESH)}，混合做法把他當一般帳號推。` : ' Bob 只有 3 位粉絲，低於門檻，照常推。') : ''), mut: (s) => { s.queue = [`fanout p${id}`]; s.on = ['queue']; } });
+      S.push({ t: `查 ${NAMES[author]} 的粉絲清單`, d: () => (celeb ? `Star 有 ${fmt(P.F)} 位粉絲，清單太長要分批查，每批 1,000 筆，共 ${fmt(Math.ceil(P.F / 1000))} 次讀取。這些是背景 worker 的讀取，沒有人在等，跟 Alice 打開 App 的讀取不同。` : 'Bob 有 3 位粉絲：Alice、Carol、Dave。1 次讀取。'), mut: (s) => { s.reads += celeb ? Math.ceil(P.F / 1000) : 1; s.queue = []; s.on = ['graph']; } });
+      S.push({
+        t: `寫進 ${fmt(n)} 個 feed`,
+        d: () => (!celeb ? '每位粉絲的 feed 各寫一次，共 3 次，並把 feed 修剪到只剩最近 800 筆。'
+          : isCeleb() ? `每位粉絲的 feed 各寫一次，共 ${fmt(P.F)} 次。假設整個 fan-out 叢集每秒能寫 10 萬次，要 ${(P.F / 100000).toFixed(1)} 秒才寫完；這段時間裡有些粉絲看得到、有些還看不到。這就是名人問題。`
+          : `每位粉絲的 feed 各寫一次，共 ${fmt(P.F)} 次。粉絲還不多，很快就寫完。把粉絲數拉過門檻，再看這一步。`),
+        mut: (s) => { fanout(s, id, author); s.writes += n; s.on = celeb ? ['feed-alice', 'feed-dave', 'feed-others'] : ['feed-alice', 'feed-carol', 'feed-dave']; },
+      });
+    }
+    S.push(readStep('Alice 打開 App', ''));
+  }
+
+  if (scen === 'read') {
+    S.push(readStep('第一頁（每頁 3 篇）', ' 回應附上 next_cursor，也就是這一頁最後一筆 p103。'));
+    S.push({ t: 'Bob 這時發了新文 p107', d: () => (mode === 'pull' ? 'p107 寫進 Post DB。Alice 還停在第一頁，正準備往下滑。' : 'Bob 是一般帳號，背景查他的粉絲清單（1 次讀取），把 p107 推進 3 位粉絲的 feed，排在最前面。Alice 還停在第一頁，正準備往下滑。'), mut: (s) => { addPost(s, 107, 'bob', '下山吃了一碗麵'); if (s.feeds) { fanout(s, 107, 'bob'); s.writes += 3; s.reads += 1; } s.on = mode === 'pull' ? ['db'] : ['db', 'feed-alice']; } });
+    S.push({ t: '第二頁，做法 A：用 offset', d: () => '請求「跳過前 3 筆，拿 3 筆」。最前面多了 p107，整個列表往後推一格，第一頁最後一篇 p103 又出現一次。', mut: (s) => { s.readsBeforePage2 = s.reads; s.reads += readCost(s.mode); s.page2 = visible(s).slice(3, 6); s.dupId = s.page2.find((x) => s.screen.includes(x)) ?? null; s.on = ['screen']; } });
+    S.push({ t: '第二頁，做法 B：改用 cursor（取代 A）', d: () => '回到上一步之前，改送「比 p103 更舊的 3 筆」（讀取次數不含上一步的 offset 請求）。不管前面插入多少新貼文，位置都不會跑掉，沒有重複。p107 會在使用者下拉重新整理時出現在最上面。', mut: (s) => { s.reads = s.readsBeforePage2 + readCost(s.mode); s.page2 = visible(s).filter((x) => x < 103).slice(0, 3); s.dupId = null; s.on = ['screen']; } });
+  }
+
+  if (scen === 'delete') {
+    S.push(readStep('Alice 先載入 feed', ' 畫面上有 Carol 的 p103。'));
+    S.push({ t: 'Carol 刪除 p103', d: () => '只把 Post DB 那一筆標成已刪除，並讓它的內容 cache 失效。1 次寫入，不管這篇被推進了幾個 feed。', mut: (s) => { post(s, 103).del = true; s.writes += 1; s.on = ['db']; } });
+    S.push({ t: mode === 'pull' ? '沒有東西要清' : 'feed 裡的 p103 還在', d: () => (mode === 'pull' ? '拉的做法沒有預先算好的 feed，所以沒有殘留的 ID。' : 'Alice 的 feed 裡還有 p103（紅色刪除線），沒有人去動它。去幾百萬個 feed 逐一刪除太貴了。'), mut: (s) => { s.on = mode === 'pull' ? ['db'] : ['feed-alice']; } });
+    S.push(readStep('Alice 重新整理', ' 補內容時發現 p103 已刪除，丟掉，畫面上看不到它了。其他人讀取時也一樣。'));
+    if (mode !== 'pull') S.push({ t: '殘留的 ID 最後會被擠出去', d: () => '新貼文一直進來，feed 只留最近 800 筆，p103 遲早被擠出上限，不需要特別清理。', mut: (s) => { s.on = ['feed-alice']; } });
+  }
+
+  if (scen === 'unfollow') {
+    S.push(readStep('Alice 先載入 feed', ' 畫面上有 Bob 的 p106。'));
+    S.push({ t: 'Alice 取消追蹤 Bob', d: () => '更新追蹤關係，1 次寫入。', mut: (s) => { s.follows.alice = s.follows.alice.filter((x) => x !== 'bob'); s.writes += 1; s.on = ['graph']; } });
+    S.push({ t: mode === 'pull' ? '下次讀取就不會去找 Bob' : 'feed 裡 Bob 的貼文還在', d: () => (mode === 'pull' ? '拉的做法讀取時只問「現在追蹤的人」，沒有東西要清。' : 'Bob 的 p106、p101 還在 Alice 的 feed 裡。下一步會看到，不必現在就清。'), mut: (s) => { s.on = mode === 'pull' ? ['graph'] : ['feed-alice']; } });
+    S.push({ t: 'Alice 重新整理：立刻看不到 Bob', d: () => readHow(ui.mode) + (ui.mode === 'pull' ? '' : ' 補內容時比對「作者還在我追蹤的人裡嗎」，Bob 的貼文被濾掉。這個比對每次讀取都會做，只是之前沒有東西被濾掉。模擬器簡化，這個比對不另外計次。'), mut: (s) => { s.reads += readCost(s.mode); s.screen = visible(s).slice(0, 3); s.on = ['screen', 'db', s.mode === 'pull' ? 'graph' : 'feed-alice']; } });
+    if (mode !== 'pull') S.push({ t: '背景清理（可選）', d: () => '慢慢把 Bob 的貼文從 Alice 的 feed 移掉（2 次寫入）。使用者看到的結果上一步就對了，這一步只是讓 cache 乾淨；不做的話，這些 ID 也會被新貼文擠出去。', mut: (s) => { s.feeds.alice = s.feeds.alice.filter((x) => post(s, x).a !== 'bob'); s.writes += 2; s.on = ['feed-alice']; } });
+  }
+  return S;
+}
+
+let steps = [];
+function stateAt(i) {
+  const s = init(ui.mode);
+  for (let j = 0; j <= i; j++) { s.fresh = []; steps[j].mut(s); }
+  return s;
+}
+function idChip(s, id, user) {
+  const p = post(s, id);
+  const stale = p.del || (user && !s.follows[user].includes(p.a));
+  const cls = s.fresh.includes(id) ? 'fresh' : stale ? 'stale' : '';
+  const why = p.del ? '已刪除，讀取時過濾' : stale ? '已取消追蹤，讀取時過濾' : `${NAMES[p.a]}：${p.t}`;
+  return `<span class="id ${cls}" title="${esc(why)}">p${id}</span>`;
+}
+const box = (key, title, sub, inner, s, off) => `<div class="box${s.on.includes(key) ? ' on' : ''}${off ? ' off' : ''}"><h4>${title}</h4>${sub ? `<div class="sub">${sub}</div>` : ''}${inner}</div>`;
+function postCard(s, id, cls) {
+  const p = post(s, id);
+  return `<div class="post ${cls || ''}"><span class="who">${NAMES[p.a]}</span><span>${esc(p.t)}</span><span class="pid">p${id}${cls === 'dup' ? ' 重複' : ''}</span></div>`;
+}
+function renderStage(s) {
+  const db = `<table class="dbt">${[...s.posts].sort((a, b) => b.id - a.id).map((p) => `<tr class="${s.fresh.includes(p.id) ? 'fresh' : p.del ? 'gone' : ''}"><td>p${p.id}</td><td>${NAMES[p.a]}</td><td>${esc(p.t)}</td></tr>`).join('')}</table>`;
+  const graph = `<div class="graph">${FEED_USERS.map((u) => `<div><b>${NAMES[u]}</b> 追蹤 ${FOLLOWS[u].map((f) => (s.follows[u].includes(f) ? NAMES[f] : `<s>${NAMES[f]}</s>`)).join('、')}</div>`).join('')}<div class="sub">Star 共有 ${fmt(P.F)} 位粉絲${isCeleb() ? '（名人）' : ''}</div></div>`;
+  const queue = s.mode === 'pull' ? '<div class="empty">拉的做法不需要</div>' : s.queue.length ? `<div class="ids">${s.queue.map((q) => `<span class="id fresh">${q}</span>`).join('')}</div>` : '<div class="empty">空</div>';
+  let feeds;
+  if (s.mode === 'pull') feeds = '<div class="box off"><h4>沒有 feed cache</h4><div class="empty">拉的做法讀取時才組出 feed，不預先存。</div></div>';
+  else {
+    feeds = FEED_USERS.map((u) => box(`feed-${u}`, `${NAMES[u]} 的 feed`, `追蹤 ${s.follows[u].map((f) => NAMES[f]).join('、')}`, `<div class="ids">${s.feeds[u].length ? s.feeds[u].map((id) => idChip(s, id, u)).join('') : '<span class="empty">空</span>'}</div>`, s)).join('');
+    const extra = Math.max(P.F - 2, 0);
+    feeds += box('feed-others', `Star 的其他 ${fmt(extra)} 位粉絲`, '每一位都有自己的 feed', s.others.length ? `<div class="ids">${s.others.map((id) => idChip(s, id)).join('')}</div><div class="sub">× ${fmt(extra)} 份</div>` : `<div class="empty">${isCeleb() && s.mode === 'hybrid' ? 'Star 是名人，不推給他們' : '空'}</div>`, s);
+  }
+  let screen;
+  if (!s.screen) screen = '<div class="empty">Alice 還沒打開 App</div>';
+  else {
+    screen = s.screen.map((id) => postCard(s, id)).join('');
+    if (s.page2) screen += '<div class="sub">往下滑，載入第二頁</div>' + (s.page2.length ? s.page2.map((id) => postCard(s, id, id === s.dupId ? 'dup' : 'pg2')).join('') : '<div class="empty">沒有更多貼文</div>');
+  }
+  $('stage').className = 'stage' + (s.on.length ? ' stepping' : '');
+  $('stage').innerHTML = `
+    <div class="band"><span class="role">資料來源</span><div class="row">${box('db', 'Post DB', '貼文本體，只有這一份', db, s)}${box('graph', '追蹤關係', '', graph, s)}${box('queue', 'Fan-out queue', '', queue, s)}</div></div>
+    <div class="band"><span class="role">每個人的 feed cache（只存貼文 ID）</span><div class="row">${feeds}</div></div>
+    <div class="band"><span class="role">Alice 的畫面</span>${box('screen', 'Alice 看到的 feed', '', `<div class="screen">${screen}</div>`, s)}</div>`;
+}
+function renderSim() {
+  const s = stateAt(ui.i);
+  renderStage(s);
+  const st = steps[ui.i];
+  $('steps').innerHTML = steps.map((x, j) => `<li><button type="button" data-i="${j}"${j === ui.i ? ' aria-current="step"' : ''}><span class="num">${j}</span><span>${esc(x.t)}</span></button></li>`).join('');
+  $('d-title').textContent = st.t;
+  $('d-text').textContent = st.d(s);
+  $('prev').disabled = ui.i === 0;
+  $('next').disabled = ui.i === steps.length - 1;
+  $('m-wv').textContent = fmt(s.writes);
+  $('m-rv').textContent = fmt(s.reads);
+  $('m-w').className = s.writes >= 10000 ? 'hot' : '';
+  $('m-r').className = s.reads >= 300 ? 'hot' : '';
+}
+function rebuild(keepStep) {
+  steps = buildSteps(ui.mode, ui.scen);
+  ui.i = keepStep ? Math.min(ui.i, steps.length - 1) : 0;
+  $('modes').querySelectorAll('.tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.k === ui.mode)));
+  $('scens').querySelectorAll('.chip').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.k === ui.scen)));
+  renderSim();
+}
+$('modes').innerHTML = MODES.map((m) => `<button class="tab" role="tab" type="button" data-k="${m.k}">${m.label}</button>`).join('');
+$('scens').insertAdjacentHTML('beforeend', SCENS.map((m) => `<button class="chip" type="button" data-k="${m.k}">${m.label}</button>`).join(''));
+$('modes').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b) { ui.mode = b.dataset.k; rebuild(true); } });
+$('scens').addEventListener('click', (e) => { const b = e.target.closest('.chip'); if (b) { ui.scen = b.dataset.k; rebuild(false); } });
+$('steps').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { ui.i = +b.dataset.i; renderSim(); } });
+$('prev').addEventListener('click', () => { if (ui.i > 0) { ui.i--; renderSim(); } });
+$('next').addEventListener('click', () => { if (ui.i < steps.length - 1) { ui.i++; renderSim(); } });
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, select, textarea')) return;
+  const r = $('sim').getBoundingClientRect();
+  if (r.bottom < 0 || r.top > innerHeight) return;
+  if (e.key === 'ArrowRight') $('next').click();
+  if (e.key === 'ArrowLeft') $('prev').click();
+});
+function knobs() {
+  P.F = Math.round(10 ** +$('k-f').value);
+  P.K = +$('k-k').value;
+  P.C = Math.min(+$('k-c').value, Math.max(P.K - 3, 0));
+  $('o-f').textContent = fmt(P.F) + (isCeleb() ? '（名人）' : '（一般）');
+  $('o-k').textContent = fmt(P.K);
+  $('o-c').textContent = fmt(P.C);
+}
+['k-f', 'k-k', 'k-c'].forEach((id) => $(id).addEventListener('input', () => { knobs(); rebuild(true); }));
+knobs();
+rebuild(false);
+
+/* ═════════ cursor 對比 offset ═════════ */
+const C = {};
+function cReset() {
+  C.src = [110, 109, 108, 107, 106, 105, 104, 103, 102, 101];
+  C.next = 111; C.o = { shown: [], off: 0 }; C.c = { shown: [], cur: null, done: false };
+  cRender();
+}
+function cRender() {
+  $('c-src').textContent = `伺服器上的 feed（由新到舊）：${C.src.map((x) => 'p' + x).join(' ')}`;
+  const list = (shown) => (shown.length ? shown.map((x, j) => { const dup = shown.indexOf(x) !== j; return `<div class="post${dup ? ' dup' : ''}"><span class="who">p${x}</span><span class="pid">${dup ? '重複' : ''}</span></div>`; }).join('') : '<div class="empty">還沒載入</div>');
+  $('c-olist').innerHTML = list(C.o.shown);
+  $('c-clist').innerHTML = list(C.c.shown);
+  $('c-oreq').textContent = `下一個請求：GET /feed?offset=${C.o.off}&limit=3`;
+  $('c-creq').textContent = C.c.done ? '到底了，回應沒有 next_cursor' : `下一個請求：GET /feed?${C.c.cur ? 'cursor=p' + C.c.cur + '&' : ''}limit=3`;
+}
+$('c-onext').addEventListener('click', () => { C.o.shown.push(...C.src.slice(C.o.off, C.o.off + 3)); C.o.off += 3; cRender(); });
+$('c-cnext').addEventListener('click', () => {
+  if (C.c.done) return;
+  const page = C.src.filter((x) => C.c.cur === null || x < C.c.cur).slice(0, 3);
+  C.c.shown.push(...page);
+  if (page.length < 3) C.c.done = true; else C.c.cur = page.at(-1);
+  cRender();
+});
+$('c-new').addEventListener('click', () => { C.src.unshift(C.next++); cRender(); });
+$('c-del').addEventListener('click', () => { C.src.shift(); cRender(); });
+$('c-reset').addEventListener('click', cReset);
+cReset();
+})();
+</script>
+</body>
+</html>
